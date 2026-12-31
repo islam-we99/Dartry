@@ -1,6 +1,6 @@
 export interface OwnerProfile {
   id: string;
-  email: string;
+  phone: string;
   name: string;
   businessName: string;
   createdAt: string;

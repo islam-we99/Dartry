@@ -38,6 +38,29 @@ export function buildWhatsAppUrl(raw: string): string | null {
   return `https://wa.me/${digits}`;
 }
 
+/**
+ * Converts an Egyptian mobile number (e.g. 01012345678) into E.164 format (+201012345678).
+ * Returns null when the number is not a valid Egyptian mobile number.
+ */
+export function toEgyptE164(raw: string): string | null {
+  let digits = normalizeDigits(raw).replace(/\D/g, '');
+  if (digits.startsWith('00')) {
+    digits = digits.slice(2);
+  }
+  if (digits.startsWith('20')) {
+    // Already has the country code.
+  } else if (digits.startsWith('0')) {
+    digits = `20${digits.slice(1)}`;
+  } else if (digits.startsWith('1') && digits.length === 10) {
+    // Entered without the leading 0, e.g. 1012345678
+    digits = `20${digits}`;
+  }
+  if (!/^201[0125]\d{8}$/.test(digits)) {
+    return null;
+  }
+  return `+${digits}`;
+}
+
 export function buildTelUrl(raw: string): string | null {
   const cleaned = cleanPhone(raw);
   const digits = cleaned.replace(/\D/g, '');

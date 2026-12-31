@@ -32,10 +32,11 @@ npm run dev
 ## ملاحظات مهمة
 
 - البيانات (الموردين، الأصناف، الفواتير، الدفعات، الخصومات) متخزنة على سوبابيز، وكل مستخدم يشوف بياناته هو بس.
-- تسجيل الدخول بحساب Supabase Auth (إيميل وكلمة مرور)، فتقدر تدخل من أي جهاز.
+- تسجيل الدخول برقم التليفون المصري مع كود تأكيد (OTP) عن طريق Supabase Auth، فتقدر تدخل من أي جهاز.
 - مسودة الفاتورة غير المكتملة بتتحفظ في متصفح الجهاز فقط.
 - متغيرات البيئة المطلوبة: `VITE_SUPABASE_URL` و `VITE_SUPABASE_ANON_KEY` (شوف `.env.example`).
 - ملف `supabase/migrations/0001_init.sql` فيه الجداول والصلاحيات، يتشغل مرة واحدة في SQL Editor في سوبابيز.
+- لتفعيل الدخول برقم التليفون: في Supabase Dashboard → Authentication → Providers فعّل مزود Phone واربط مزود رسائل SMS (زي Twilio)، وفي Authentication → URL Configuration خلي Site URL هو رابط الموقع على Vercel.
 
 ## النشر
 

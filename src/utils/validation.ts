@@ -29,8 +29,8 @@ export function generateId(prefix: string): string {
 }
 
 export function validatePassword(password: string): string | null {
-  if (!password || password.length < 4) {
-    return 'كلمة المرور لازم تكون 4 حروف أو أرقام على الأقل. اكتب كلمة أطول وجرب تاني.';
+  if (!password || password.length < 6) {
+    return 'كلمة المرور لازم تكون 6 حروف أو أرقام على الأقل. اكتب كلمة أطول وجرب تاني.';
   }
   return null;
 }

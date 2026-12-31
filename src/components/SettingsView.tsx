@@ -9,7 +9,7 @@ import {
   ChevronUp,
 } from 'lucide-react';
 import type { OwnerProfile } from '../types';
-import { changeOwnerPassword, updateOwnerDetails } from '../auth/localAuth';
+import { changeOwnerPassword, updateOwnerDetails } from '../auth/supabaseAuth';
 
 interface SettingsViewProps {
   owner: OwnerProfile;
@@ -30,6 +30,7 @@ export function SettingsView({
   );
   const [profileError, setProfileError] = useState<string | null>(null);
   const [profileSuccess, setProfileSuccess] = useState<string | null>(null);
+  const [savingProfile, setSavingProfile] = useState(false);
 
   const [showPasswordSection, setShowPasswordSection] = useState(false);
   const [currentPassword, setCurrentPassword] = useState('');
@@ -39,18 +40,23 @@ export function SettingsView({
   const [pwdSuccess, setPwdSuccess] = useState<string | null>(null);
   const [savingPwd, setSavingPwd] = useState(false);
 
-  function handleSaveProfile(e: FormEvent) {
+  async function handleSaveProfile(e: FormEvent) {
     e.preventDefault();
     setProfileError(null);
     setProfileSuccess(null);
+    setSavingProfile(true);
 
-    const res = updateOwnerDetails({ name, businessName });
-    if (!res.ok || !res.data) {
-      setProfileError(res.error ?? 'مقدرناش نحفظ التعديلات. جرب تاني.');
-      return;
+    try {
+      const res = await updateOwnerDetails({ name, businessName });
+      if (!res.ok || !res.data) {
+        setProfileError(res.error ?? 'مقدرناش نحفظ التعديلات. جرب تاني.');
+        return;
+      }
+      onOwnerUpdated(res.data);
+      setProfileSuccess('تم حفظ بيانات الحساب.');
+    } finally {
+      setSavingProfile(false);
     }
-    onOwnerUpdated(res.data);
-    setProfileSuccess('تم حفظ بيانات الحساب.');
   }
 
   async function handleSavePassword(e: FormEvent) {
@@ -99,7 +105,7 @@ export function SettingsView({
       <div className="rounded-2xl bg-[#FFF4D6] px-5 py-4 text-[#7A5200] flex items-start gap-3">
         <Info className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
         <p className="text-base leading-relaxed">
-          البيانات محفوظة حاليًا على هذا الجهاز والمتصفح فقط لأن ربط السحابة غير مفعّل. لا تمسح بيانات المتصفح قبل حفظ نسخة من شغلك لما نضيف تصدير إكسل في الخطوة 3.
+          حسابك متسجل بالإيميل: {owner.email}. بياناتك بتتحفظ على حسابك في السحابة، وتقدر تدخل عليها من أي جهاز بنفس الإيميل وكلمة المرور.
         </p>
       </div>
 
@@ -161,9 +167,10 @@ export function SettingsView({
 
           <button
             type="submit"
-            className="min-h-[48px] px-6 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-base font-semibold cursor-pointer"
+            disabled={savingProfile}
+            className="min-h-[48px] px-6 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-base font-semibold cursor-pointer"
           >
-            حفظ البيانات
+            {savingProfile ? 'جاري الحفظ...' : 'حفظ البيانات'}
           </button>
         </form>
       </section>
@@ -231,7 +238,7 @@ export function SettingsView({
                 type="password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="4 حروف أو أرقام على الأقل"
+                placeholder="6 حروف أو أرقام على الأقل"
                 className="w-full min-h-[48px] rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] px-4 text-base text-[#0F172A] placeholder:text-[#64748B]/70 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20"
               />
             </div>

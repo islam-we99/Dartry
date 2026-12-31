@@ -10,7 +10,7 @@ import type {
   SupplierCredit,
   SupplierPayment,
 } from './types';
-import { clearSession, loadOwnerProfile, loadSession } from './auth/localAuth';
+import { getCurrentProfile, signOutOwner } from './auth/supabaseAuth';
 import {
   addInvoice,
   addManualPayment,
@@ -71,7 +71,6 @@ type ReturnOrigin = 'home' | 'purchases' | 'warehouse' | 'supplier';
 
 export default function App() {
   const [owner, setOwner] = useState<OwnerProfile | null>(null);
-  const [existingOwner, setExistingOwner] = useState<OwnerProfile | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
 
@@ -131,23 +130,25 @@ export default function App() {
   const [invoicesError, setInvoicesError] = useState<string | null>(null);
 
   useEffect(() => {
-    const profileRes = loadOwnerProfile();
-    if (!profileRes.ok) {
-      setAuthError(profileRes.error ?? 'حصلت مشكلة في قراءة بيانات الحساب.');
-      setReady(true);
-      return;
-    }
-
-    const storedOwner = profileRes.data ?? null;
-    setExistingOwner(storedOwner);
-
-    if (storedOwner) {
-      const session = loadSession();
-      if (session && session.ownerId === storedOwner.id) {
-        setOwner(storedOwner);
+    let active = true;
+    (async () => {
+      try {
+        const res = await getCurrentProfile();
+        if (!active) return;
+        if (!res.ok) {
+          setAuthError(res.error ?? 'حصلت مشكلة في قراءة بيانات الحساب.');
+        } else if (res.data) {
+          setOwner(res.data);
+        }
+      } catch {
+        if (active) setAuthError('حصلت مشكلة في الاتصال بالسيرفر. حدث الصفحة وجرب تاني.');
+      } finally {
+        if (active) setReady(true);
       }
-    }
-    setReady(true);
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -277,7 +278,6 @@ export default function App() {
   }
 
   function handleAuthenticated(profile: OwnerProfile) {
-    setExistingOwner(profile);
     setOwner(profile);
     setAuthError(null);
     setActiveTab('home');
@@ -287,8 +287,9 @@ export default function App() {
   }
 
   function handleSignOut() {
-    clearSession();
     setOwner(null);
+    setAuthError(null);
+    void signOutOwner();
   }
 
   // Suppliers
@@ -621,7 +622,6 @@ export default function App() {
   if (!owner) {
     return (
       <AuthScreen
-        existingOwner={existingOwner}
         storageError={authError}
         onAuthenticated={handleAuthenticated}
       />
@@ -922,7 +922,6 @@ export default function App() {
           onBack={() => setMoreSubView('menu')}
           onOwnerUpdated={(updated) => {
             setOwner(updated);
-            setExistingOwner(updated);
           }}
           onSignOut={handleSignOut}
         />

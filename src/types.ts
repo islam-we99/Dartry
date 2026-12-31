@@ -1,16 +1,10 @@
 export interface OwnerProfile {
   id: string;
+  email: string;
   name: string;
   businessName: string;
-  salt: string;
-  passwordHash: string;
   createdAt: string;
   updatedAt: string;
-}
-
-export interface SessionState {
-  ownerId: string;
-  loggedInAt: string;
 }
 
 export interface SupplierVersion {

@@ -60,8 +60,8 @@ test('Egyptian phone cleanup and WhatsApp link builder', () => {
 test('Arabic search normalization and validation helpers', () => {
   assert.equal(normalizeSearchText('أحمد النّور'), normalizeSearchText('احمد النور'));
   assert.equal(normalizeSearchText('شركة'), normalizeSearchText('شركه'));
-  assert.notEqual(validatePassword('123'), null);
-  assert.equal(validatePassword('1234'), null);
+  assert.notEqual(validatePassword('12345'), null);
+  assert.equal(validatePassword('123456'), null);
   assert.notEqual(validateSupplierName('', []), null);
   assert.notEqual(validateSupplierName('شركة النور', ['شركه النور']), null);
   assert.equal(validateSupplierName('شركة الفجر', ['شركه النور']), null);

@@ -1,32 +1,50 @@
 import { useState, type FormEvent } from 'react';
-import { Eye, EyeOff, Lock, LogIn, UserPlus, AlertCircle, Info } from 'lucide-react';
+import {
+  Eye,
+  EyeOff,
+  Lock,
+  LogIn,
+  UserPlus,
+  AlertCircle,
+  Info,
+  CheckCircle2,
+  Mail,
+} from 'lucide-react';
 import type { OwnerProfile } from '../types';
-import { createOwnerAccount, signInOwner } from '../auth/localAuth';
+import { createOwnerAccount, signInOwner } from '../auth/supabaseAuth';
 
 interface AuthScreenProps {
-  existingOwner: OwnerProfile | null;
   storageError: string | null;
   onAuthenticated: (owner: OwnerProfile) => void;
 }
 
-export function AuthScreen({
-  existingOwner,
-  storageError,
-  onAuthenticated,
-}: AuthScreenProps) {
-  const isSetup = existingOwner === null;
+export function AuthScreen({ storageError, onAuthenticated }: AuthScreenProps) {
+  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const isSetup = mode === 'signup';
+
   const [name, setName] = useState('');
   const [businessName, setBusinessName] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [showExtra, setShowExtra] = useState(false);
   const [error, setError] = useState<string | null>(storageError);
+  const [info, setInfo] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  function switchMode(next: 'login' | 'signup') {
+    setMode(next);
+    setError(null);
+    setInfo(null);
+    setPassword('');
+    setConfirmPassword('');
+  }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
+    setInfo(null);
     setSubmitting(true);
 
     try {
@@ -34,18 +52,28 @@ export function AuthScreen({
         const res = await createOwnerAccount({
           name,
           businessName,
+          email,
           password,
           confirmPassword,
         });
+        if (res.needsConfirmation) {
+          setInfo(
+            'تم إنشاء الحساب. بعتنالك رسالة تأكيد على الإيميل. افتح الرسالة واضغط على لينك التأكيد، وبعدها سجل الدخول.'
+          );
+          setPassword('');
+          setConfirmPassword('');
+          setMode('login');
+          return;
+        }
         if (!res.ok || !res.data) {
           setError(res.error ?? 'حصل خطأ أثناء إنشاء الحساب. جرب تاني.');
           return;
         }
         onAuthenticated(res.data);
       } else {
-        const res = await signInOwner(password);
+        const res = await signInOwner(email, password);
         if (!res.ok || !res.data) {
-          setError(res.error ?? 'مقدرناش نسجل الدخول. تأكد من كلمة المرور وجرب تاني.');
+          setError(res.error ?? 'مقدرناش نسجل الدخول. تأكد من البيانات وجرب تاني.');
           return;
         }
         onAuthenticated(res.data);
@@ -73,19 +101,19 @@ export function AuthScreen({
         <section className="bg-[#FFFFFF] border border-[#E5E7EB] rounded-2xl p-6">
           <div className="mb-5">
             <h2 className="text-xl font-semibold text-[#0F172A]">
-              {isSetup ? 'إنشاء حساب المالك' : 'تسجيل الدخول'}
+              {isSetup ? 'إنشاء حساب جديد' : 'تسجيل الدخول'}
             </h2>
             <p className="mt-1 text-base text-[#64748B]">
               {isSetup
-                ? 'اعمل حسابك بكلمة مرور بسيطة لحماية بيانات مشترياتك على الجهاز ده.'
-                : `أهلًا بيك يا ${existingOwner.name}. اكتب كلمة المرور عشان تفتح دفترك.`}
+                ? 'اعمل حسابك بإيميل وكلمة مرور، وتقدر تفتح دفترك من أي جهاز.'
+                : 'ادخل بإيميلك وكلمة المرور عشان تفتح دفترك.'}
             </p>
           </div>
 
-          <div className="mb-5 rounded-xl bg-[#FFF4D6] px-4 py-3 text-[#7A5200] flex items-start gap-3">
+          <div className="mb-5 rounded-xl bg-[#EAF2FF] px-4 py-3 text-[#1D4ED8] flex items-start gap-3">
             <Info className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
             <p className="text-sm leading-relaxed">
-              تنبيه: ربط السحابة غير مفعّل حاليًا، لذلك حسابك وبياناتك بتتحفظ على هذا الجهاز والمتصفح فقط.
+              بياناتك بتتحفظ على حسابك في السحابة، فتقدر تدخل عليها من أي جهاز بإيميلك وكلمة المرور.
             </p>
           </div>
 
@@ -96,6 +124,16 @@ export function AuthScreen({
             >
               <AlertCircle className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
               <p className="text-base leading-relaxed">{error}</p>
+            </div>
+          )}
+
+          {info && (
+            <div
+              role="status"
+              className="mb-5 rounded-xl border border-[#2E7D5B]/30 bg-[#2E7D5B]/5 px-4 py-3 text-[#2E7D5B] flex items-start gap-3"
+            >
+              <CheckCircle2 className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+              <p className="text-base leading-relaxed">{info}</p>
             </div>
           )}
 
@@ -123,6 +161,32 @@ export function AuthScreen({
 
             <div>
               <label
+                htmlFor="owner-email"
+                className="block text-base font-medium text-[#0F172A] mb-1.5"
+              >
+                الإيميل
+              </label>
+              <div className="relative">
+                <input
+                  id="owner-email"
+                  type="email"
+                  dir="ltr"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="name@example.com"
+                  className="w-full min-h-[48px] rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] ps-10 pe-4 text-base text-[#0F172A] placeholder:text-[#64748B]/70 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20 text-left"
+                />
+                <Mail
+                  className="w-5 h-5 text-[#64748B] absolute inset-y-0 start-3 my-auto"
+                  aria-hidden="true"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
                 htmlFor="owner-password"
                 className="block text-base font-medium text-[#0F172A] mb-1.5"
               >
@@ -136,7 +200,7 @@ export function AuthScreen({
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={isSetup ? '4 حروف أو أرقام على الأقل' : 'اكتب كلمة المرور'}
+                  placeholder={isSetup ? '6 حروف أو أرقام على الأقل' : 'اكتب كلمة المرور'}
                   className="w-full min-h-[48px] rounded-xl border border-[#E5E7EB] bg-[#FFFFFF] ps-4 pe-24 text-base text-[#0F172A] placeholder:text-[#64748B]/70 focus:border-[#2563EB] focus:outline-none focus:ring-2 focus:ring-[#2563EB]/20"
                 />
                 <button
@@ -229,11 +293,31 @@ export function AuthScreen({
               )}
             </button>
           </form>
+
+          <div className="mt-5 pt-4 border-t border-[#E5E7EB] text-center">
+            {isSetup ? (
+              <button
+                type="button"
+                onClick={() => switchMode('login')}
+                className="min-h-[44px] text-base font-medium text-[#2563EB] hover:text-[#1D4ED8] underline-offset-4 hover:underline"
+              >
+                عندك حساب بالفعل؟ سجل الدخول
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => switchMode('signup')}
+                className="min-h-[44px] text-base font-medium text-[#2563EB] hover:text-[#1D4ED8] underline-offset-4 hover:underline"
+              >
+                مفيش حساب؟ أنشئ حساب جديد
+              </button>
+            )}
+          </div>
         </section>
 
         <p className="mt-5 text-center text-sm text-[#64748B] flex items-center justify-center gap-1.5">
           <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span>حساب واحد خاص بالمالك فقط</span>
+          <span>بياناتك خاصة بحسابك ومحمية بكلمة المرور</span>
         </p>
       </main>
     </div>

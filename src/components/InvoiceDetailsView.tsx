@@ -19,8 +19,8 @@ interface InvoiceDetailsViewProps {
   invoice: PurchaseInvoice;
   onBack: () => void;
   onEdit: (invoice: PurchaseInvoice) => void;
-  onCancelInvoice: (invoiceId: string, reason: string) => string | null;
-  onDeleteInvoice: (invoiceId: string) => string | null;
+  onCancelInvoice: (invoiceId: string, reason: string) => Promise<string | null>;
+  onDeleteInvoice: (invoiceId: string) => Promise<string | null>;
 }
 
 export function InvoiceDetailsView({
@@ -39,9 +39,9 @@ export function InvoiceDetailsView({
 
   const isCancelled = invoice.status === 'cancelled';
 
-  function handleConfirmCancel() {
+  async function handleConfirmCancel() {
     setCancelError(null);
-    const err = onCancelInvoice(invoice.id, cancelReason);
+    const err = await onCancelInvoice(invoice.id, cancelReason);
     if (err) {
       setCancelError(err);
       return;
@@ -50,9 +50,9 @@ export function InvoiceDetailsView({
     setCancelReason('');
   }
 
-  function handleConfirmDelete() {
+  async function handleConfirmDelete() {
     setDeleteError(null);
-    const err = onDeleteInvoice(invoice.id);
+    const err = await onDeleteInvoice(invoice.id);
     if (err) {
       setDeleteError(err);
       return;

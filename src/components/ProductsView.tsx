@@ -31,7 +31,7 @@ interface ProductsViewProps {
     category: string;
     brand: string;
     notes: string;
-  }) => string | null;
+  }) => Promise<string | null>;
   onUpdate: (
     id: string,
     input: {
@@ -40,9 +40,9 @@ interface ProductsViewProps {
       brand: string;
       notes: string;
     }
-  ) => string | null;
-  onSetArchived: (id: string, archived: boolean) => string | null;
-  onDelete: (id: string) => string | null;
+  ) => Promise<string | null>;
+  onSetArchived: (id: string, archived: boolean) => Promise<string | null>;
+  onDelete: (id: string) => Promise<string | null>;
   onOpenProduct?: (productId: string) => void;
 }
 
@@ -123,7 +123,7 @@ export function ProductsView({
     setFormError(null);
   }
 
-  function handleSave(e: FormEvent) {
+  async function handleSave(e: FormEvent) {
     e.preventDefault();
     setFormError(null);
 
@@ -138,7 +138,7 @@ export function ProductsView({
     }
 
     const payload = { name, brand, category, notes };
-    const err = editing ? onUpdate(editing.id, payload) : onAdd(payload);
+    const err = editing ? await onUpdate(editing.id, payload) : await onAdd(payload);
     if (err) {
       setFormError(err);
       return;
@@ -147,18 +147,18 @@ export function ProductsView({
     closeDialog();
   }
 
-  function handleToggleArchive(product: Product) {
+  async function handleToggleArchive(product: Product) {
     setActionError(null);
-    const err = onSetArchived(product.id, !product.archived);
+    const err = await onSetArchived(product.id, !product.archived);
     if (err) {
       setActionError(err);
     }
   }
 
-  function handleConfirmDelete() {
+  async function handleConfirmDelete() {
     if (!deleteTarget) return;
     setDeleteError(null);
-    const err = onDelete(deleteTarget.id);
+    const err = await onDelete(deleteTarget.id);
     if (err) {
       setDeleteError(err);
       return;

@@ -47,7 +47,7 @@ interface SuppliersViewProps {
     phone: string;
     openingBalancePiasters: number;
     notes: string;
-  }) => string | null;
+  }) => Promise<string | null>;
   onUpdate: (
     id: string,
     input: {
@@ -56,9 +56,9 @@ interface SuppliersViewProps {
       openingBalancePiasters: number;
       notes: string;
     }
-  ) => string | null;
-  onSetArchived: (id: string, archived: boolean) => string | null;
-  onDelete: (id: string) => string | null;
+  ) => Promise<string | null>;
+  onSetArchived: (id: string, archived: boolean) => Promise<string | null>;
+  onDelete: (id: string) => Promise<string | null>;
 }
 
 type BalanceDirection = 'owe_them' | 'they_owe_me';
@@ -150,7 +150,7 @@ export function SuppliersView({
     setFormError(null);
   }
 
-  function handleSave(e: FormEvent) {
+  async function handleSave(e: FormEvent) {
     e.preventDefault();
     setFormError(null);
 
@@ -184,7 +184,7 @@ export function SuppliersView({
       notes,
     };
 
-    const err = editing ? onUpdate(editing.id, payload) : onAdd(payload);
+    const err = editing ? await onUpdate(editing.id, payload) : await onAdd(payload);
     if (err) {
       setFormError(err);
       return;
@@ -193,18 +193,18 @@ export function SuppliersView({
     closeDialog();
   }
 
-  function handleToggleArchive(supplier: Supplier) {
+  async function handleToggleArchive(supplier: Supplier) {
     setActionError(null);
-    const err = onSetArchived(supplier.id, !supplier.archived);
+    const err = await onSetArchived(supplier.id, !supplier.archived);
     if (err) {
       setActionError(err);
     }
   }
 
-  function handleConfirmDelete() {
+  async function handleConfirmDelete() {
     if (!deleteTarget) return;
     setDeleteError(null);
-    const err = onDelete(deleteTarget.id);
+    const err = await onDelete(deleteTarget.id);
     if (err) {
       setDeleteError(err);
       return;

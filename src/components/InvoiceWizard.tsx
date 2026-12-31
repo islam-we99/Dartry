@@ -56,14 +56,14 @@ interface InvoiceWizardProps {
     phone: string;
     openingBalancePiasters: number;
     notes: string;
-  }) => { error: string | null; created?: Supplier };
+  }) => Promise<{ error: string | null; created?: Supplier }>;
   onQuickAddProduct: (input: {
     name: string;
     category: string;
     brand: string;
     notes: string;
-  }) => { error: string | null; created?: Product };
-  onSaveInvoice: (payload: SaveInvoicePayload, editingId: string | null) => string | null;
+  }) => Promise<{ error: string | null; created?: Product }>;
+  onSaveInvoice: (payload: SaveInvoicePayload, editingId: string | null) => Promise<string | null>;
   onCancel: () => void;
 }
 
@@ -482,7 +482,7 @@ export function InvoiceWizard({
     setStep(3);
   }
 
-  function handleFinalSave() {
+  async function handleFinalSave() {
     setError(null);
     const supplier = suppliers.find((s) => s.id === supplierId);
     if (!supplier) {
@@ -518,7 +518,7 @@ export function InvoiceWizard({
       notes: notes.trim(),
     };
 
-    const err = onSaveInvoice(payload, editingInvoice?.id ?? null);
+    const err = await onSaveInvoice(payload, editingInvoice?.id ?? null);
     if (err) {
       setError(err);
       return;
@@ -660,7 +660,7 @@ export function InvoiceWizard({
     setPhotoDataUrl(res.dataUrl);
   }
 
-  function handleQuickSupplierSubmit(e: FormEvent) {
+  async function handleQuickSupplierSubmit(e: FormEvent) {
     e.preventDefault();
     setQuickSupError(null);
     const errVal = validateSupplierName(
@@ -671,7 +671,7 @@ export function InvoiceWizard({
       setQuickSupError(errVal);
       return;
     }
-    const res = onQuickAddSupplier({
+    const res = await onQuickAddSupplier({
       name: quickSupName,
       phone: quickSupPhone,
       openingBalancePiasters: 0,
@@ -687,7 +687,7 @@ export function InvoiceWizard({
     setQuickSupOpen(false);
   }
 
-  function handleQuickProductSubmit(e: FormEvent) {
+  async function handleQuickProductSubmit(e: FormEvent) {
     e.preventDefault();
     setQuickPrdError(null);
     const errVal = validateProductName(
@@ -698,7 +698,7 @@ export function InvoiceWizard({
       setQuickPrdError(errVal);
       return;
     }
-    const res = onQuickAddProduct({
+    const res = await onQuickAddProduct({
       name: quickPrdName,
       brand: '',
       category: '',

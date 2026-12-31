@@ -28,7 +28,7 @@ interface PaymentModalProps {
       notes: string;
     },
     editingId: string | null
-  ) => string | null;
+  ) => Promise<string | null>;
   onClose: () => void;
   onGoSuppliers?: () => void;
 }
@@ -79,7 +79,7 @@ export function PaymentModal({
 
   if (!open) return null;
 
-  function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
 
@@ -98,7 +98,7 @@ export function PaymentModal({
       return;
     }
 
-    const saveErr = onSave(
+    const saveErr = await onSave(
       {
         supplierId,
         date,

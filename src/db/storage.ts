@@ -14,123 +14,35 @@ import type {
 import { generateId } from '../utils/validation';
 import { calculateReturnableQuantity } from '../utils/invoiceMath';
 import { formatPiasters } from '../utils/money';
+import { isSupabaseConfigured, supabase, SUPABASE_NOT_CONFIGURED_ERROR } from './supabase';
 
-function suppliersKey(ownerId: string): string {
-  return `pctp_${ownerId}_suppliers_v1`;
-}
+// ---------- Generic helpers ----------
 
-function productsKey(ownerId: string): string {
-  return `pctp_${ownerId}_products_v1`;
-}
-
-function invoicesKey(ownerId: string): string {
-  return `pctp_${ownerId}_invoices_v1`;
-}
-
-function paymentsKey(ownerId: string): string {
-  return `pctp_${ownerId}_payments_v1`;
-}
-
-function creditsKey(ownerId: string): string {
-  return `pctp_${ownerId}_credits_v1`;
-}
-
-function invoiceDraftKey(ownerId: string): string {
-  return `pctp_${ownerId}_invoice_draft_v1`;
-}
-
-function readList<T>(key: string, labelAr: string): StorageResult<T[]> {
-  try {
-    const raw = window.localStorage.getItem(key);
-    if (!raw) {
-      return { ok: true, data: [] };
-    }
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) {
-      return {
-        ok: false,
-        errorKind: 'corrupted',
-        error: `قائمة ${labelAr} المحفوظة فيها مشكلة في التنسيق. جرب تحديث الصفحة.`,
-      };
-    }
-    return { ok: true, data: parsed as T[] };
-  } catch {
+function fail<T>(labelAr: string, error?: { message?: string } | null): StorageResult<T> {
+  const msg = (error?.message ?? '').toLowerCase();
+  if (msg.includes('failed to fetch') || msg.includes('network')) {
     return {
       ok: false,
-      errorKind: 'corrupted',
-      error: `مقدرناش نقرأ بيانات ${labelAr} من الجهاز. تأكد إن التخزين المحلي مسموح في المتصفح.`,
+      error: `مش قادرين نوصل بالسيرفر عشان ${labelAr}. اتأكد من الإنترنت وجرب تاني.`,
     };
   }
-}
-
-function storageWriteError(err: unknown, labelAr: string): StorageResult<never> {
-  const isQuota =
-    err instanceof DOMException &&
-    (err.name === 'QuotaExceededError' || err.code === 22);
-  return {
-    ok: false,
-    errorKind: isQuota ? 'quota' : 'unavailable',
-    error: isQuota
-      ? `مساحة الحفظ على الجهاز اتملت فمقدرناش نحفظ ${labelAr}.`
-      : `مقدرناش نحفظ بيانات ${labelAr} على الجهاز ده. تأكد من إعدادات المتصفح.`,
-  };
-}
-
-function writeList<T>(key: string, items: T[], labelAr: string): StorageResult<T[]> {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(items));
-    return { ok: true, data: items };
-  } catch (err) {
-    return storageWriteError(err, labelAr);
+  if (msg.includes('row-level security') || msg.includes('permission denied')) {
+    return {
+      ok: false,
+      error: `مش مسموح لك بالوصول لبيانات ${labelAr}. سجل الدخول تاني وجرب.`,
+    };
   }
+  if (msg.includes('foreign key')) {
+    return {
+      ok: false,
+      error: `مقدرناش نحفظ ${labelAr} لأن فيه بيانات مرتبطة بيها. احذف البيانات المرتبطة الأول.`,
+    };
+  }
+  return { ok: false, error: `حصلت مشكلة وإحنا بنتعامل مع ${labelAr}. جرب تاني.` };
 }
 
-interface RelatedWrite {
-  key: string;
-  items: unknown[];
-  labelAr: string;
-}
-
-/**
- * Writes several localStorage keys as one unit (for example an invoice and its
- * linked payment). localStorage has no real transaction, so this reads the old
- * values first and puts them back if any write fails. A failed setItem leaves
- * that key unchanged, and putting back an older (smaller) value fits the quota
- * again.
- */
-function writeListsAtomically(writes: RelatedWrite[]): StorageResult<void> {
-  const snapshots: Array<{ key: string; raw: string | null }> = [];
-  try {
-    for (const w of writes) {
-      snapshots.push({ key: w.key, raw: window.localStorage.getItem(w.key) });
-    }
-  } catch (err) {
-    return storageWriteError(err, writes[0]?.labelAr ?? 'البيانات');
-  }
-
-  const written: string[] = [];
-  for (const w of writes) {
-    try {
-      window.localStorage.setItem(w.key, JSON.stringify(w.items));
-      written.push(w.key);
-    } catch (err) {
-      for (const key of written.reverse()) {
-        const snap = snapshots.find((s) => s.key === key);
-        if (!snap) continue;
-        try {
-          if (snap.raw === null) {
-            window.localStorage.removeItem(key);
-          } else {
-            window.localStorage.setItem(key, snap.raw);
-          }
-        } catch {
-          // Best effort: nothing else to do if restoring also fails
-        }
-      }
-      return storageWriteError(err, w.labelAr);
-    }
-  }
-  return { ok: true };
+function notConfigured<T>(): StorageResult<T> {
+  return { ok: false, error: SUPABASE_NOT_CONFIGURED_ERROR };
 }
 
 function validateInvoiceAmountPaid(payload: SaveInvoicePayload): string | null {
@@ -143,13 +55,401 @@ function validateInvoiceAmountPaid(payload: SaveInvoicePayload): string | null {
   return null;
 }
 
-// Suppliers
-
-export function loadSuppliers(ownerId: string): StorageResult<Supplier[]> {
-  return readList<Supplier>(suppliersKey(ownerId), 'الموردين');
+function toNumber(value: unknown, fallback = 0): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) {
+    return Number(value);
+  }
+  return fallback;
 }
 
-export function addSupplier(
+function toNumberOrNull(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const n = toNumber(value, NaN);
+  return Number.isNaN(n) ? null : n;
+}
+
+// ---------- Row types (snake_case columns) ----------
+
+interface SupplierRow {
+  id: string;
+  user_id: string;
+  name: string;
+  phone: string;
+  opening_balance_piasters: number;
+  notes: string;
+  archived: boolean;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+  history: Supplier['history'];
+}
+
+interface ProductRow {
+  id: string;
+  user_id: string;
+  name: string;
+  category: string;
+  brand: string;
+  notes: string;
+  sale_price_mode: SalePriceMode | null;
+  sale_price_piasters: number | null;
+  sale_price_percent: number | null;
+  archived: boolean;
+  archived_at: string | null;
+  created_at: string;
+  updated_at: string;
+  history: Product['history'];
+}
+
+interface InvoiceRow {
+  id: string;
+  user_id: string;
+  supplier_id: string;
+  supplier_name_snapshot: string;
+  date: string;
+  supplier_invoice_number: string;
+  items: PurchaseInvoice['items'];
+  items_total_piasters: number;
+  discount_mode: PurchaseInvoice['discountMode'];
+  discount_value: number;
+  discount_piasters: number;
+  tax_enabled: boolean;
+  tax_mode: PurchaseInvoice['taxMode'];
+  tax_value: number;
+  tax_piasters: number;
+  total_piasters: number;
+  shipping_reference_piasters: number;
+  amount_paid_piasters: number;
+  photo_url: string | null;
+  notes: string;
+  status: PurchaseInvoice['status'];
+  cancelled_at: string | null;
+  cancel_reason: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  history: PurchaseInvoice['history'];
+}
+
+interface PaymentRow {
+  id: string;
+  user_id: string;
+  supplier_id: string;
+  invoice_id: string | null;
+  date: string;
+  amount_piasters: number;
+  source: SupplierPayment['source'];
+  notes: string;
+  cancelled: boolean;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  history: SupplierPayment['history'];
+}
+
+interface CreditRow {
+  id: string;
+  user_id: string;
+  supplier_id: string;
+  date: string;
+  amount_piasters: number;
+  reason: string;
+  product_id: string | null;
+  product_name_snapshot: string;
+  quantity: number | null;
+  unit_cost_piasters: number | null;
+  cancelled: boolean;
+  cancelled_at: string | null;
+  cancel_reason: string | null;
+  created_at: string;
+  updated_at: string;
+  history: SupplierCredit['history'];
+}
+
+// ---------- Mappers ----------
+
+function rowToSupplier(r: SupplierRow): Supplier {
+  return {
+    id: r.id,
+    ownerId: r.user_id,
+    name: r.name ?? '',
+    phone: r.phone ?? '',
+    openingBalancePiasters: toNumber(r.opening_balance_piasters),
+    notes: r.notes ?? '',
+    archived: Boolean(r.archived),
+    archivedAt: r.archived_at ?? null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    history: Array.isArray(r.history) ? r.history : [],
+  };
+}
+
+function supplierToRow(s: Supplier): SupplierRow {
+  return {
+    id: s.id,
+    user_id: s.ownerId,
+    name: s.name,
+    phone: s.phone,
+    opening_balance_piasters: s.openingBalancePiasters,
+    notes: s.notes,
+    archived: s.archived,
+    archived_at: s.archivedAt,
+    created_at: s.createdAt,
+    updated_at: s.updatedAt,
+    history: s.history,
+  };
+}
+
+function rowToProduct(r: ProductRow): Product {
+  return {
+    id: r.id,
+    ownerId: r.user_id,
+    name: r.name ?? '',
+    category: r.category ?? '',
+    brand: r.brand ?? '',
+    notes: r.notes ?? '',
+    salePriceMode: r.sale_price_mode ?? undefined,
+    salePricePiasters: toNumberOrNull(r.sale_price_piasters),
+    salePricePercent: toNumberOrNull(r.sale_price_percent),
+    archived: Boolean(r.archived),
+    archivedAt: r.archived_at ?? null,
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    history: Array.isArray(r.history) ? r.history : [],
+  };
+}
+
+function productToRow(p: Product): ProductRow {
+  return {
+    id: p.id,
+    user_id: p.ownerId,
+    name: p.name,
+    category: p.category,
+    brand: p.brand,
+    notes: p.notes,
+    sale_price_mode: p.salePriceMode ?? null,
+    sale_price_piasters: p.salePricePiasters ?? null,
+    sale_price_percent: p.salePricePercent ?? null,
+    archived: p.archived,
+    archived_at: p.archivedAt,
+    created_at: p.createdAt,
+    updated_at: p.updatedAt,
+    history: p.history,
+  };
+}
+
+function rowToInvoice(r: InvoiceRow): PurchaseInvoice {
+  return {
+    id: r.id,
+    ownerId: r.user_id,
+    supplierId: r.supplier_id,
+    supplierNameSnapshot: r.supplier_name_snapshot ?? '',
+    date: r.date,
+    supplierInvoiceNumber: r.supplier_invoice_number ?? '',
+    items: Array.isArray(r.items) ? r.items : [],
+    itemsTotalPiasters: toNumber(r.items_total_piasters),
+    discountMode: r.discount_mode,
+    discountValue: toNumber(r.discount_value),
+    discountPiasters: toNumber(r.discount_piasters),
+    taxEnabled: Boolean(r.tax_enabled),
+    taxMode: r.tax_mode,
+    taxValue: toNumber(r.tax_value),
+    taxPiasters: toNumber(r.tax_piasters),
+    totalPiasters: toNumber(r.total_piasters),
+    shippingReferencePiasters: toNumber(r.shipping_reference_piasters),
+    amountPaidPiasters: toNumber(r.amount_paid_piasters),
+    photoDataUrl: r.photo_url ?? null,
+    notes: r.notes ?? '',
+    status: r.status,
+    cancelledAt: r.cancelled_at ?? null,
+    cancelReason: r.cancel_reason ?? '',
+    version: toNumber(r.version, 1),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    history: Array.isArray(r.history) ? r.history : [],
+  };
+}
+
+function invoiceToRow(inv: PurchaseInvoice): InvoiceRow {
+  return {
+    id: inv.id,
+    user_id: inv.ownerId,
+    supplier_id: inv.supplierId,
+    supplier_name_snapshot: inv.supplierNameSnapshot,
+    date: inv.date,
+    supplier_invoice_number: inv.supplierInvoiceNumber,
+    items: inv.items,
+    items_total_piasters: inv.itemsTotalPiasters,
+    discount_mode: inv.discountMode,
+    discount_value: inv.discountValue,
+    discount_piasters: inv.discountPiasters,
+    tax_enabled: inv.taxEnabled,
+    tax_mode: inv.taxMode,
+    tax_value: inv.taxValue,
+    tax_piasters: inv.taxPiasters,
+    total_piasters: inv.totalPiasters,
+    shipping_reference_piasters: inv.shippingReferencePiasters,
+    amount_paid_piasters: inv.amountPaidPiasters,
+    photo_url: inv.photoDataUrl || null,
+    notes: inv.notes,
+    status: inv.status,
+    cancelled_at: inv.cancelledAt,
+    cancel_reason: inv.cancelReason,
+    version: inv.version,
+    created_at: inv.createdAt,
+    updated_at: inv.updatedAt,
+    history: inv.history,
+  };
+}
+
+function rowToPayment(r: PaymentRow): SupplierPayment {
+  return {
+    id: r.id,
+    ownerId: r.user_id,
+    supplierId: r.supplier_id,
+    date: r.date,
+    amountPiasters: toNumber(r.amount_piasters),
+    source: r.source,
+    invoiceId: r.invoice_id ?? null,
+    notes: r.notes ?? '',
+    cancelled: Boolean(r.cancelled),
+    cancelledAt: r.cancelled_at ?? null,
+    cancelReason: r.cancel_reason ?? '',
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    history: Array.isArray(r.history) ? r.history : [],
+  };
+}
+
+function paymentToRow(p: SupplierPayment): PaymentRow {
+  return {
+    id: p.id,
+    user_id: p.ownerId,
+    supplier_id: p.supplierId,
+    invoice_id: p.invoiceId ?? null,
+    date: p.date,
+    amount_piasters: p.amountPiasters,
+    source: p.source,
+    notes: p.notes,
+    cancelled: p.cancelled,
+    cancelled_at: p.cancelledAt ?? null,
+    cancel_reason: p.cancelReason ?? '',
+    created_at: p.createdAt,
+    updated_at: p.updatedAt,
+    history: p.history ?? [],
+  };
+}
+
+function rowToCredit(r: CreditRow): SupplierCredit {
+  return {
+    id: r.id,
+    ownerId: r.user_id,
+    supplierId: r.supplier_id,
+    date: r.date,
+    amountPiasters: toNumber(r.amount_piasters),
+    reason: r.reason ?? '',
+    productId: r.product_id ?? null,
+    productNameSnapshot: r.product_name_snapshot ?? '',
+    quantity: toNumberOrNull(r.quantity),
+    unitCostPiasters: toNumberOrNull(r.unit_cost_piasters),
+    cancelled: Boolean(r.cancelled),
+    cancelledAt: r.cancelled_at ?? null,
+    cancelReason: r.cancel_reason ?? '',
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+    history: Array.isArray(r.history) ? r.history : [],
+  };
+}
+
+function creditToRow(c: SupplierCredit): CreditRow {
+  return {
+    id: c.id,
+    user_id: c.ownerId,
+    supplier_id: c.supplierId,
+    date: c.date,
+    amount_piasters: c.amountPiasters,
+    reason: c.reason,
+    product_id: c.productId,
+    product_name_snapshot: c.productNameSnapshot,
+    quantity: c.quantity,
+    unit_cost_piasters: c.unitCostPiasters,
+    cancelled: c.cancelled,
+    cancelled_at: c.cancelledAt,
+    cancel_reason: c.cancelReason,
+    created_at: c.createdAt,
+    updated_at: c.updatedAt,
+    history: c.history,
+  };
+}
+
+// ---------- Shared list loaders ----------
+
+async function selectSuppliers(ownerId: string): Promise<StorageResult<Supplier[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
+  const { data, error } = await supabase
+    .from('suppliers')
+    .select('*')
+    .eq('user_id', ownerId)
+    .order('created_at', { ascending: false });
+  if (error) return fail('الموردين', error);
+  return { ok: true, data: ((data ?? []) as SupplierRow[]).map(rowToSupplier) };
+}
+
+async function selectProducts(ownerId: string): Promise<StorageResult<Product[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
+  const { data, error } = await supabase
+    .from('products')
+    .select('*')
+    .eq('user_id', ownerId)
+    .order('created_at', { ascending: false });
+  if (error) return fail('الأصناف', error);
+  return { ok: true, data: ((data ?? []) as ProductRow[]).map(rowToProduct) };
+}
+
+async function selectInvoices(ownerId: string): Promise<StorageResult<PurchaseInvoice[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
+  const { data, error } = await supabase
+    .from('invoices')
+    .select('*')
+    .eq('user_id', ownerId)
+    .order('created_at', { ascending: false });
+  if (error) return fail('فواتير الشراء', error);
+  return { ok: true, data: ((data ?? []) as InvoiceRow[]).map(rowToInvoice) };
+}
+
+async function selectPayments(ownerId: string): Promise<StorageResult<SupplierPayment[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
+  const { data, error } = await supabase
+    .from('payments')
+    .select('*')
+    .eq('user_id', ownerId)
+    .order('created_at', { ascending: false });
+  if (error) return fail('المدفوعات', error);
+  return { ok: true, data: ((data ?? []) as PaymentRow[]).map(rowToPayment) };
+}
+
+async function selectCredits(ownerId: string): Promise<StorageResult<SupplierCredit[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
+  const { data, error } = await supabase
+    .from('credits')
+    .select('*')
+    .eq('user_id', ownerId)
+    .order('created_at', { ascending: false });
+  if (error) return fail('الخصومات والمرتجعات', error);
+  return { ok: true, data: ((data ?? []) as CreditRow[]).map(rowToCredit) };
+}
+
+// ============================================================
+// Suppliers
+// ============================================================
+
+export async function loadSuppliers(ownerId: string): Promise<StorageResult<Supplier[]>> {
+  return selectSuppliers(ownerId);
+}
+
+export async function addSupplier(
   ownerId: string,
   input: {
     name: string;
@@ -157,10 +457,8 @@ export function addSupplier(
     openingBalancePiasters: number;
     notes: string;
   }
-): StorageResult<Supplier[]> {
-  const existing = loadSuppliers(ownerId);
-  if (!existing.ok || !existing.data) return existing;
-
+): Promise<StorageResult<Supplier[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
   const now = new Date().toISOString();
   const next: Supplier = {
     id: generateId('sup'),
@@ -175,11 +473,12 @@ export function addSupplier(
     updatedAt: now,
     history: [],
   };
-
-  return writeList(suppliersKey(ownerId), [next, ...existing.data], 'الموردين');
+  const { error } = await supabase.from('suppliers').insert(supplierToRow(next));
+  if (error) return fail('المورد', error);
+  return selectSuppliers(ownerId);
 }
 
-export function updateSupplier(
+export async function updateSupplier(
   ownerId: string,
   id: string,
   input: {
@@ -188,108 +487,122 @@ export function updateSupplier(
     openingBalancePiasters: number;
     notes: string;
   }
-): StorageResult<Supplier[]> {
-  const existing = loadSuppliers(ownerId);
-  if (!existing.ok || !existing.data) return existing;
+): Promise<StorageResult<Supplier[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
+  const found = await supabase
+    .from('suppliers')
+    .select('*')
+    .eq('id', id)
+    .eq('user_id', ownerId)
+    .maybeSingle();
+  if (found.error) return fail('المورد', found.error);
+  if (!found.data) return { ok: false, error: 'المورد مش موجود.' };
 
+  const s = rowToSupplier(found.data as SupplierRow);
   const now = new Date().toISOString();
-  const updatedList = existing.data.map((s) => {
-    if (s.id !== id) return s;
-    const prevVersion = {
-      name: s.name,
-      phone: s.phone,
-      openingBalancePiasters: s.openingBalancePiasters,
-      notes: s.notes,
-      savedAt: s.updatedAt,
-    };
-    return {
-      ...s,
-      name: input.name.trim(),
-      phone: input.phone.trim(),
-      openingBalancePiasters: Math.round(input.openingBalancePiasters),
-      notes: input.notes.trim(),
-      updatedAt: now,
-      history: [prevVersion, ...s.history],
-    };
-  });
-
-  return writeList(suppliersKey(ownerId), updatedList, 'الموردين');
+  const prevVersion = {
+    name: s.name,
+    phone: s.phone,
+    openingBalancePiasters: s.openingBalancePiasters,
+    notes: s.notes,
+    savedAt: s.updatedAt,
+  };
+  const updated: Supplier = {
+    ...s,
+    name: input.name.trim(),
+    phone: input.phone.trim(),
+    openingBalancePiasters: Math.round(input.openingBalancePiasters),
+    notes: input.notes.trim(),
+    updatedAt: now,
+    history: [prevVersion, ...s.history],
+  };
+  const { error } = await supabase.from('suppliers').update(supplierToRow(updated)).eq('id', id).eq('user_id', ownerId);
+  if (error) return fail('المورد', error);
+  return selectSuppliers(ownerId);
 }
 
-export function setSupplierArchived(
+export async function setSupplierArchived(
   ownerId: string,
   id: string,
   archived: boolean
-): StorageResult<Supplier[]> {
-  const existing = loadSuppliers(ownerId);
-  if (!existing.ok || !existing.data) return existing;
-
+): Promise<StorageResult<Supplier[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
   const now = new Date().toISOString();
-  const updatedList = existing.data.map((s) => {
-    if (s.id !== id) return s;
-    return {
-      ...s,
-      archived,
-      archivedAt: archived ? now : null,
-      updatedAt: now,
-    };
-  });
-
-  return writeList(suppliersKey(ownerId), updatedList, 'الموردين');
+  const { error } = await supabase
+    .from('suppliers')
+    .update({ archived, archived_at: archived ? now : null, updated_at: now })
+    .eq('id', id)
+    .eq('user_id', ownerId);
+  if (error) return fail('المورد', error);
+  return selectSuppliers(ownerId);
 }
 
 /**
  * Permanently removes an archived supplier. Blocked when the supplier still
  * has invoices, payments, or credits so no record is left without its supplier.
  */
-export function deleteArchivedSupplier(
+export async function deleteArchivedSupplier(
   ownerId: string,
   supplierId: string
-): StorageResult<Supplier[]> {
-  const existing = loadSuppliers(ownerId);
-  if (!existing.ok || !existing.data) return existing;
-  const target = existing.data.find((s) => s.id === supplierId);
-  if (!target) {
-    return { ok: false, error: 'المورد مش موجود.' };
-  }
+): Promise<StorageResult<Supplier[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
+  const found = await supabase
+    .from('suppliers')
+    .select('*')
+    .eq('id', supplierId)
+    .eq('user_id', ownerId)
+    .maybeSingle();
+  if (found.error) return fail('المورد', found.error);
+  if (!found.data) return { ok: false, error: 'المورد مش موجود.' };
+  const target = rowToSupplier(found.data as SupplierRow);
   if (!target.archived) {
     return { ok: false, error: 'اعمل أرشفة للمورد الأول قبل الحذف النهائي.' };
   }
-  const invRes = loadInvoices(ownerId);
-  if (!invRes.ok || !invRes.data) {
-    return { ok: false, error: invRes.error, errorKind: invRes.errorKind };
-  }
-  if (invRes.data.some((inv) => inv.supplierId === supplierId)) {
+
+  const invRes = await supabase
+    .from('invoices')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', ownerId)
+    .eq('supplier_id', supplierId);
+  if (invRes.error) return fail('فواتير الشراء', invRes.error);
+  if ((invRes.count ?? 0) > 0) {
     return { ok: false, error: 'المورد عليه فواتير شراء. احذف الفواتير الأول وبعدين احذف المورد.' };
   }
-  const payRes = loadPayments(ownerId);
-  if (!payRes.ok || !payRes.data) {
-    return { ok: false, error: payRes.error, errorKind: payRes.errorKind };
-  }
-  if (payRes.data.some((p) => p.supplierId === supplierId)) {
+
+  const payRes = await supabase
+    .from('payments')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', ownerId)
+    .eq('supplier_id', supplierId);
+  if (payRes.error) return fail('المدفوعات', payRes.error);
+  if ((payRes.count ?? 0) > 0) {
     return { ok: false, error: 'المورد عليه مدفوعات مسجلة. احذف المدفوعات الأول وبعدين احذف المورد.' };
   }
-  const crdRes = loadCredits(ownerId);
-  if (!crdRes.ok || !crdRes.data) {
-    return { ok: false, error: crdRes.error, errorKind: crdRes.errorKind };
-  }
-  if (crdRes.data.some((c) => c.supplierId === supplierId)) {
+
+  const crdRes = await supabase
+    .from('credits')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', ownerId)
+    .eq('supplier_id', supplierId);
+  if (crdRes.error) return fail('الخصومات والمرتجعات', crdRes.error);
+  if ((crdRes.count ?? 0) > 0) {
     return { ok: false, error: 'المورد عليه خصومات أو مرتجعات. احذفها الأول وبعدين احذف المورد.' };
   }
-  return writeList(
-    suppliersKey(ownerId),
-    existing.data.filter((s) => s.id !== supplierId),
-    'الموردين'
-  );
+
+  const { error } = await supabase.from('suppliers').delete().eq('id', supplierId).eq('user_id', ownerId);
+  if (error) return fail('المورد', error);
+  return selectSuppliers(ownerId);
 }
 
+// ============================================================
 // Products
+// ============================================================
 
-export function loadProducts(ownerId: string): StorageResult<Product[]> {
-  return readList<Product>(productsKey(ownerId), 'الأصناف');
+export async function loadProducts(ownerId: string): Promise<StorageResult<Product[]>> {
+  return selectProducts(ownerId);
 }
 
-export function addProduct(
+export async function addProduct(
   ownerId: string,
   input: {
     name: string;
@@ -297,10 +610,8 @@ export function addProduct(
     brand: string;
     notes: string;
   }
-): StorageResult<Product[]> {
-  const existing = loadProducts(ownerId);
-  if (!existing.ok || !existing.data) return existing;
-
+): Promise<StorageResult<Product[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
   const now = new Date().toISOString();
   const next: Product = {
     id: generateId('prd'),
@@ -315,11 +626,12 @@ export function addProduct(
     updatedAt: now,
     history: [],
   };
-
-  return writeList(productsKey(ownerId), [next, ...existing.data], 'الأصناف');
+  const { error } = await supabase.from('products').insert(productToRow(next));
+  if (error) return fail('الصنف', error);
+  return selectProducts(ownerId);
 }
 
-export function updateProduct(
+export async function updateProduct(
   ownerId: string,
   id: string,
   input: {
@@ -328,78 +640,80 @@ export function updateProduct(
     brand: string;
     notes: string;
   }
-): StorageResult<Product[]> {
-  const existing = loadProducts(ownerId);
-  if (!existing.ok || !existing.data) return existing;
+): Promise<StorageResult<Product[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
+  const found = await supabase
+    .from('products')
+    .select('*')
+    .eq('id', id)
+    .eq('user_id', ownerId)
+    .maybeSingle();
+  if (found.error) return fail('الصنف', found.error);
+  if (!found.data) return { ok: false, error: 'الصنف مش موجود.' };
 
+  const p = rowToProduct(found.data as ProductRow);
   const now = new Date().toISOString();
-  const updatedList = existing.data.map((p) => {
-    if (p.id !== id) return p;
-    const prevVersion = {
-      name: p.name,
-      category: p.category,
-      brand: p.brand,
-      notes: p.notes,
-      savedAt: p.updatedAt,
-    };
-    return {
-      ...p,
-      name: input.name.trim(),
-      category: input.category.trim(),
-      brand: input.brand.trim(),
-      notes: input.notes.trim(),
-      updatedAt: now,
-      history: [prevVersion, ...p.history],
-    };
-  });
-
-  return writeList(productsKey(ownerId), updatedList, 'الأصناف');
+  const prevVersion = {
+    name: p.name,
+    category: p.category,
+    brand: p.brand,
+    notes: p.notes,
+    savedAt: p.updatedAt,
+  };
+  const updated: Product = {
+    ...p,
+    name: input.name.trim(),
+    category: input.category.trim(),
+    brand: input.brand.trim(),
+    notes: input.notes.trim(),
+    updatedAt: now,
+    history: [prevVersion, ...p.history],
+  };
+  const { error } = await supabase.from('products').update(productToRow(updated)).eq('id', id).eq('user_id', ownerId);
+  if (error) return fail('الصنف', error);
+  return selectProducts(ownerId);
 }
 
-export function setProductArchived(
+export async function setProductArchived(
   ownerId: string,
   id: string,
   archived: boolean
-): StorageResult<Product[]> {
-  const existing = loadProducts(ownerId);
-  if (!existing.ok || !existing.data) return existing;
-
+): Promise<StorageResult<Product[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
   const now = new Date().toISOString();
-  const updatedList = existing.data.map((p) => {
-    if (p.id !== id) return p;
-    return {
-      ...p,
-      archived,
-      archivedAt: archived ? now : null,
-      updatedAt: now,
-    };
-  });
-
-  return writeList(productsKey(ownerId), updatedList, 'الأصناف');
+  const { error } = await supabase
+    .from('products')
+    .update({ archived, archived_at: archived ? now : null, updated_at: now })
+    .eq('id', id)
+    .eq('user_id', ownerId);
+  if (error) return fail('الصنف', error);
+  return selectProducts(ownerId);
 }
 
 /**
  * Permanently removes an archived product. Old invoices keep their own name
  * snapshot, but the product will no longer show in the warehouse or lists.
  */
-export function deleteArchivedProduct(
+export async function deleteArchivedProduct(
   ownerId: string,
   productId: string
-): StorageResult<Product[]> {
-  const existing = loadProducts(ownerId);
-  if (!existing.ok || !existing.data) return existing;
-  const target = existing.data.find((p) => p.id === productId);
-  if (!target) {
-    return { ok: false, error: 'الصنف مش موجود.' };
-  }
+): Promise<StorageResult<Product[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
+  const found = await supabase
+    .from('products')
+    .select('*')
+    .eq('id', productId)
+    .eq('user_id', ownerId)
+    .maybeSingle();
+  if (found.error) return fail('الصنف', found.error);
+  if (!found.data) return { ok: false, error: 'الصنف مش موجود.' };
+  const target = rowToProduct(found.data as ProductRow);
   if (!target.archived) {
     return { ok: false, error: 'اعمل أرشفة للصنف الأول قبل الحذف النهائي.' };
   }
-  return writeList(
-    productsKey(ownerId),
-    existing.data.filter((p) => p.id !== productId),
-    'الأصناف'
-  );
+  const { error } = await supabase.from('products').delete().eq('id', productId).eq('user_id', ownerId);
+  if (error) return fail('الصنف', error);
+  return selectProducts(ownerId);
 }
 
 export interface ProductSalePriceInput {
@@ -410,31 +724,29 @@ export interface ProductSalePriceInput {
   salePricePercent: number | null;
 }
 
-export function setProductSalePrice(
+export async function setProductSalePrice(
   ownerId: string,
   id: string,
   pricing: ProductSalePriceInput
-): StorageResult<Product[]> {
-  const existing = loadProducts(ownerId);
-  if (!existing.ok || !existing.data) return existing;
-
+): Promise<StorageResult<Product[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
   const now = new Date().toISOString();
-  const updatedList = existing.data.map((p) => {
-    if (p.id !== id) return p;
-    return {
-      ...p,
-      salePriceMode: pricing.mode,
-      salePricePiasters: pricing.salePricePiasters,
-      salePricePercent: pricing.salePricePercent,
-      updatedAt: now,
-    };
-  });
-
-  return writeList(productsKey(ownerId), updatedList, 'الأصناف');
+  const { error } = await supabase
+    .from('products')
+    .update({
+      sale_price_mode: pricing.mode,
+      sale_price_piasters: pricing.salePricePiasters,
+      sale_price_percent: pricing.salePricePercent,
+      updated_at: now,
+    })
+    .eq('id', id)
+    .eq('user_id', ownerId);
+  if (error) return fail('سعر البيع', error);
+  return selectProducts(ownerId);
 }
 
 // Inline creation helpers returning both list and created item
-export function addSupplierWithCreated(
+export async function addSupplierWithCreated(
   ownerId: string,
   input: {
     name: string;
@@ -442,12 +754,8 @@ export function addSupplierWithCreated(
     openingBalancePiasters: number;
     notes: string;
   }
-): StorageResult<{ list: Supplier[]; created: Supplier }> {
-  const existing = loadSuppliers(ownerId);
-  if (!existing.ok || !existing.data) {
-    return { ok: false, error: existing.error, errorKind: existing.errorKind };
-  }
-
+): Promise<StorageResult<{ list: Supplier[]; created: Supplier }>> {
+  if (!isSupabaseConfigured) return notConfigured();
   const now = new Date().toISOString();
   const created: Supplier = {
     id: generateId('sup'),
@@ -462,15 +770,14 @@ export function addSupplierWithCreated(
     updatedAt: now,
     history: [],
   };
-
-  const saved = writeList(suppliersKey(ownerId), [created, ...existing.data], 'الموردين');
-  if (!saved.ok || !saved.data) {
-    return { ok: false, error: saved.error, errorKind: saved.errorKind };
-  }
-  return { ok: true, data: { list: saved.data, created } };
+  const { error } = await supabase.from('suppliers').insert(supplierToRow(created));
+  if (error) return fail('المورد', error);
+  const list = await selectSuppliers(ownerId);
+  if (!list.ok || !list.data) return { ok: false, error: list.error };
+  return { ok: true, data: { list: list.data, created } };
 }
 
-export function addProductWithCreated(
+export async function addProductWithCreated(
   ownerId: string,
   input: {
     name: string;
@@ -478,12 +785,8 @@ export function addProductWithCreated(
     brand: string;
     notes: string;
   }
-): StorageResult<{ list: Product[]; created: Product }> {
-  const existing = loadProducts(ownerId);
-  if (!existing.ok || !existing.data) {
-    return { ok: false, error: existing.error, errorKind: existing.errorKind };
-  }
-
+): Promise<StorageResult<{ list: Product[]; created: Product }>> {
+  if (!isSupabaseConfigured) return notConfigured();
   const now = new Date().toISOString();
   const created: Product = {
     id: generateId('prd'),
@@ -498,22 +801,23 @@ export function addProductWithCreated(
     updatedAt: now,
     history: [],
   };
-
-  const saved = writeList(productsKey(ownerId), [created, ...existing.data], 'الأصناف');
-  if (!saved.ok || !saved.data) {
-    return { ok: false, error: saved.error, errorKind: saved.errorKind };
-  }
-  return { ok: true, data: { list: saved.data, created } };
+  const { error } = await supabase.from('products').insert(productToRow(created));
+  if (error) return fail('الصنف', error);
+  const list = await selectProducts(ownerId);
+  if (!list.ok || !list.data) return { ok: false, error: list.error };
+  return { ok: true, data: { list: list.data, created } };
 }
 
+// ============================================================
 // Purchase Invoices
+// ============================================================
 
-export function loadInvoices(ownerId: string): StorageResult<PurchaseInvoice[]> {
-  return readList<PurchaseInvoice>(invoicesKey(ownerId), 'فواتير الشراء');
+export async function loadInvoices(ownerId: string): Promise<StorageResult<PurchaseInvoice[]>> {
+  return selectInvoices(ownerId);
 }
 
-export function loadPayments(ownerId: string): StorageResult<SupplierPayment[]> {
-  return readList<SupplierPayment>(paymentsKey(ownerId), 'المدفوعات');
+export async function loadPayments(ownerId: string): Promise<StorageResult<SupplierPayment[]>> {
+  return selectPayments(ownerId);
 }
 
 export type SaveInvoicePayload = Omit<
@@ -521,18 +825,25 @@ export type SaveInvoicePayload = Omit<
   'id' | 'ownerId' | 'status' | 'cancelledAt' | 'cancelReason' | 'version' | 'createdAt' | 'updatedAt' | 'history'
 >;
 
-export function addInvoice(
+async function loadInvoiceLists(
+  ownerId: string
+): Promise<StorageResult<{ invoices: PurchaseInvoice[]; payments: SupplierPayment[] }>> {
+  const invRes = await selectInvoices(ownerId);
+  if (!invRes.ok || !invRes.data) return { ok: false, error: invRes.error };
+  const payRes = await selectPayments(ownerId);
+  if (!payRes.ok || !payRes.data) return { ok: false, error: payRes.error };
+  return { ok: true, data: { invoices: invRes.data, payments: payRes.data } };
+}
+
+function invoicePaymentNote(invoiceNumber: string): string {
+  return invoiceNumber ? `مدفوع مع فاتورة رقم ${invoiceNumber}` : 'مدفوع مع فاتورة شراء';
+}
+
+export async function addInvoice(
   ownerId: string,
   payload: SaveInvoicePayload
-): StorageResult<{ invoices: PurchaseInvoice[]; payments: SupplierPayment[]; created: PurchaseInvoice }> {
-  const invRes = loadInvoices(ownerId);
-  if (!invRes.ok || !invRes.data) {
-    return { ok: false, error: invRes.error, errorKind: invRes.errorKind };
-  }
-  const payRes = loadPayments(ownerId);
-  if (!payRes.ok || !payRes.data) {
-    return { ok: false, error: payRes.error, errorKind: payRes.errorKind };
-  }
+): Promise<StorageResult<{ invoices: PurchaseInvoice[]; payments: SupplierPayment[]; created: PurchaseInvoice }>> {
+  if (!isSupabaseConfigured) return notConfigured();
 
   const paidError = validateInvoiceAmountPaid(payload);
   if (paidError) {
@@ -553,11 +864,8 @@ export function addInvoice(
     history: [],
   };
 
-  const nextInvoices = [created, ...invRes.data];
-  let nextPayments = payRes.data;
-  const writes: RelatedWrite[] = [
-    { key: invoicesKey(ownerId), items: nextInvoices, labelAr: 'فواتير الشراء' },
-  ];
+  const invInsert = await supabase.from('invoices').insert(invoiceToRow(created));
+  if (invInsert.error) return fail('الفاتورة', invInsert.error);
 
   if (created.amountPaidPiasters > 0) {
     const linkedPay: SupplierPayment = {
@@ -568,46 +876,45 @@ export function addInvoice(
       amountPiasters: created.amountPaidPiasters,
       source: 'invoice',
       invoiceId: created.id,
-      notes: created.supplierInvoiceNumber
-        ? `مدفوع مع فاتورة رقم ${created.supplierInvoiceNumber}`
-        : 'مدفوع مع فاتورة شراء',
+      notes: invoicePaymentNote(created.supplierInvoiceNumber),
       cancelled: false,
+      cancelledAt: null,
+      cancelReason: '',
       createdAt: now,
       updatedAt: now,
+      history: [],
     };
-    nextPayments = [linkedPay, ...payRes.data];
-    writes.push({ key: paymentsKey(ownerId), items: nextPayments, labelAr: 'المدفوعات' });
+    const payInsert = await supabase.from('payments').insert(paymentToRow(linkedPay));
+    if (payInsert.error) {
+      // Roll back the invoice so it is never stored without its payment.
+      await supabase.from('invoices').delete().eq('id', created.id).eq('user_id', ownerId);
+      return fail('الدفعة المرتبطة بالفاتورة', payInsert.error);
+    }
   }
 
-  const saved = writeListsAtomically(writes);
-  if (!saved.ok) {
-    return { ok: false, error: saved.error, errorKind: saved.errorKind };
-  }
-
-  return {
-    ok: true,
-    data: { invoices: nextInvoices, payments: nextPayments, created },
-  };
+  const lists = await loadInvoiceLists(ownerId);
+  if (!lists.ok || !lists.data) return { ok: false, error: lists.error };
+  return { ok: true, data: { ...lists.data, created } };
 }
 
-export function updateInvoice(
+export async function updateInvoice(
   ownerId: string,
   invoiceId: string,
   payload: SaveInvoicePayload
-): StorageResult<{ invoices: PurchaseInvoice[]; payments: SupplierPayment[]; updated: PurchaseInvoice }> {
-  const invRes = loadInvoices(ownerId);
-  if (!invRes.ok || !invRes.data) {
-    return { ok: false, error: invRes.error, errorKind: invRes.errorKind };
-  }
-  const payRes = loadPayments(ownerId);
-  if (!payRes.ok || !payRes.data) {
-    return { ok: false, error: payRes.error, errorKind: payRes.errorKind };
-  }
+): Promise<StorageResult<{ invoices: PurchaseInvoice[]; payments: SupplierPayment[]; updated: PurchaseInvoice }>> {
+  if (!isSupabaseConfigured) return notConfigured();
 
-  const target = invRes.data.find((inv) => inv.id === invoiceId);
-  if (!target) {
+  const found = await supabase
+    .from('invoices')
+    .select('*')
+    .eq('id', invoiceId)
+    .eq('user_id', ownerId)
+    .maybeSingle();
+  if (found.error) return fail('الفاتورة', found.error);
+  if (!found.data) {
     return { ok: false, error: 'مقدرناش نلاقي الفاتورة دي لتعديلها. حدث الصفحة وجرب تاني.' };
   }
+  const target = rowToInvoice(found.data as InvoiceRow);
 
   const paidError = validateInvoiceAmountPaid(payload);
   if (paidError) {
@@ -644,30 +951,39 @@ export function updateInvoice(
     history: [prevVersion, ...target.history],
   };
 
-  const nextInvoices = invRes.data.map((inv) => (inv.id === invoiceId ? updated : inv));
+  const { error: invErr } = await supabase
+    .from('invoices')
+    .update(invoiceToRow(updated))
+    .eq('id', invoiceId)
+    .eq('user_id', ownerId);
+  if (invErr) return fail('تعديلات الفاتورة', invErr);
 
-  // Sync linked invoice payment record
-  const existingPay = payRes.data.find(
-    (p) => p.source === 'invoice' && p.invoiceId === invoiceId
-  );
-  let nextPayments = payRes.data;
+  // Sync the linked invoice payment record.
+  const existingPayRes = await supabase
+    .from('payments')
+    .select('*')
+    .eq('user_id', ownerId)
+    .eq('invoice_id', invoiceId)
+    .eq('source', 'invoice')
+    .limit(1);
+  if (existingPayRes.error) return fail('الدفعات', existingPayRes.error);
+  const existingPay = ((existingPayRes.data ?? []) as PaymentRow[]).map(rowToPayment)[0] ?? null;
+
   if (updated.amountPaidPiasters > 0) {
     if (existingPay) {
-      nextPayments = payRes.data.map((p) =>
-        p.id === existingPay.id
-          ? {
-              ...p,
-              supplierId: updated.supplierId,
-              date: updated.date,
-              amountPiasters: updated.amountPaidPiasters,
-              cancelled: updated.status === 'cancelled',
-              notes: updated.supplierInvoiceNumber
-                ? `مدفوع مع فاتورة رقم ${updated.supplierInvoiceNumber}`
-                : 'مدفوع مع فاتورة شراء',
-              updatedAt: now,
-            }
-          : p
-      );
+      const payUpdate = await supabase
+        .from('payments')
+        .update({
+          supplier_id: updated.supplierId,
+          date: updated.date,
+          amount_piasters: updated.amountPaidPiasters,
+          cancelled: updated.status === 'cancelled',
+          notes: invoicePaymentNote(updated.supplierInvoiceNumber),
+          updated_at: now,
+        })
+        .eq('id', existingPay.id)
+        .eq('user_id', ownerId);
+      if (payUpdate.error) return fail('الدفعة المرتبطة بالفاتورة', payUpdate.error);
     } else {
       const linkedPay: SupplierPayment = {
         id: generateId('pay'),
@@ -677,125 +993,98 @@ export function updateInvoice(
         amountPiasters: updated.amountPaidPiasters,
         source: 'invoice',
         invoiceId: updated.id,
-        notes: updated.supplierInvoiceNumber
-          ? `مدفوع مع فاتورة رقم ${updated.supplierInvoiceNumber}`
-          : 'مدفوع مع فاتورة شراء',
+        notes: invoicePaymentNote(updated.supplierInvoiceNumber),
         cancelled: updated.status === 'cancelled',
+        cancelledAt: null,
+        cancelReason: '',
         createdAt: now,
         updatedAt: now,
+        history: [],
       };
-      nextPayments = [linkedPay, ...payRes.data];
+      const payInsert = await supabase.from('payments').insert(paymentToRow(linkedPay));
+      if (payInsert.error) return fail('الدفعة المرتبطة بالفاتورة', payInsert.error);
     }
   } else if (existingPay) {
-    nextPayments = payRes.data.map((p) =>
-      p.id === existingPay.id ? { ...p, cancelled: true, amountPiasters: 0, updatedAt: now } : p
-    );
+    const payCancel = await supabase
+      .from('payments')
+      .update({ cancelled: true, amount_piasters: 0, updated_at: now })
+      .eq('id', existingPay.id)
+      .eq('user_id', ownerId);
+    if (payCancel.error) return fail('الدفعة المرتبطة بالفاتورة', payCancel.error);
   }
 
-  const writes: RelatedWrite[] = [
-    { key: invoicesKey(ownerId), items: nextInvoices, labelAr: 'فواتير الشراء' },
-  ];
-  if (nextPayments !== payRes.data) {
-    writes.push({ key: paymentsKey(ownerId), items: nextPayments, labelAr: 'المدفوعات' });
-  }
-  const saved = writeListsAtomically(writes);
-  if (!saved.ok) {
-    return { ok: false, error: saved.error, errorKind: saved.errorKind };
-  }
-
-  return {
-    ok: true,
-    data: { invoices: nextInvoices, payments: nextPayments, updated },
-  };
+  const lists = await loadInvoiceLists(ownerId);
+  if (!lists.ok || !lists.data) return { ok: false, error: lists.error };
+  return { ok: true, data: { ...lists.data, updated } };
 }
 
-export function cancelInvoice(
+export async function cancelInvoice(
   ownerId: string,
   invoiceId: string,
   reason: string
-): StorageResult<{ invoices: PurchaseInvoice[]; payments: SupplierPayment[] }> {
-  const invRes = loadInvoices(ownerId);
-  if (!invRes.ok || !invRes.data) {
-    return { ok: false, error: invRes.error, errorKind: invRes.errorKind };
-  }
-  const payRes = loadPayments(ownerId);
-  if (!payRes.ok || !payRes.data) {
-    return { ok: false, error: payRes.error, errorKind: payRes.errorKind };
-  }
-
+): Promise<StorageResult<{ invoices: PurchaseInvoice[]; payments: SupplierPayment[] }>> {
+  if (!isSupabaseConfigured) return notConfigured();
   const now = new Date().toISOString();
-  const nextInvoices = invRes.data.map((inv) => {
-    if (inv.id !== invoiceId) return inv;
-    return {
-      ...inv,
-      status: 'cancelled' as const,
-      cancelledAt: now,
-      cancelReason: reason.trim(),
-      updatedAt: now,
-    };
-  });
 
-  const nextPayments = payRes.data.map((p) =>
-    p.source === 'invoice' && p.invoiceId === invoiceId
-      ? { ...p, cancelled: true, updatedAt: now }
-      : p
-  );
-  const saved = writeListsAtomically([
-    { key: invoicesKey(ownerId), items: nextInvoices, labelAr: 'فواتير الشراء' },
-    { key: paymentsKey(ownerId), items: nextPayments, labelAr: 'المدفوعات' },
-  ]);
-  if (!saved.ok) {
-    return { ok: false, error: saved.error, errorKind: saved.errorKind };
-  }
+  const invUpdate = await supabase
+    .from('invoices')
+    .update({
+      status: 'cancelled',
+      cancelled_at: now,
+      cancel_reason: reason.trim(),
+      updated_at: now,
+    })
+    .eq('id', invoiceId)
+    .eq('user_id', ownerId);
+  if (invUpdate.error) return fail('إلغاء الفاتورة', invUpdate.error);
 
-  return { ok: true, data: { invoices: nextInvoices, payments: nextPayments } };
+  const payUpdate = await supabase
+    .from('payments')
+    .update({ cancelled: true, updated_at: now })
+    .eq('user_id', ownerId)
+    .eq('invoice_id', invoiceId)
+    .eq('source', 'invoice');
+  if (payUpdate.error) return fail('الدفعات المرتبطة بالفاتورة', payUpdate.error);
+
+  return loadInvoiceLists(ownerId);
 }
 
 /**
- * Permanently removes a cancelled invoice and its linked invoice payment.
+ * Permanently removes a cancelled invoice and its linked invoice payment
+ * (the linked payment is removed by the database foreign key cascade).
  * Only cancelled invoices can be deleted, so an active invoice can never be
  * erased by mistake.
  */
-export function deleteCancelledInvoice(
+export async function deleteCancelledInvoice(
   ownerId: string,
   invoiceId: string
-): StorageResult<{ invoices: PurchaseInvoice[]; payments: SupplierPayment[] }> {
-  const invRes = loadInvoices(ownerId);
-  if (!invRes.ok || !invRes.data) {
-    return { ok: false, error: invRes.error, errorKind: invRes.errorKind };
-  }
-  const target = invRes.data.find((inv) => inv.id === invoiceId);
-  if (!target) {
-    return { ok: false, error: 'الفاتورة مش موجودة.' };
-  }
+): Promise<StorageResult<{ invoices: PurchaseInvoice[]; payments: SupplierPayment[] }>> {
+  if (!isSupabaseConfigured) return notConfigured();
+  const found = await supabase
+    .from('invoices')
+    .select('*')
+    .eq('id', invoiceId)
+    .eq('user_id', ownerId)
+    .maybeSingle();
+  if (found.error) return fail('الفاتورة', found.error);
+  if (!found.data) return { ok: false, error: 'الفاتورة مش موجودة.' };
+  const target = rowToInvoice(found.data as InvoiceRow);
   if (target.status !== 'cancelled') {
     return { ok: false, error: 'مينفعش تحذف فاتورة إلا بعد إلغائها.' };
   }
-  const payRes = loadPayments(ownerId);
-  if (!payRes.ok || !payRes.data) {
-    return { ok: false, error: payRes.error, errorKind: payRes.errorKind };
-  }
 
-  const nextInvoices = invRes.data.filter((inv) => inv.id !== invoiceId);
-  const nextPayments = payRes.data.filter(
-    (p) => !(p.source === 'invoice' && p.invoiceId === invoiceId)
-  );
-
-  const writes: RelatedWrite[] = [
-    { key: invoicesKey(ownerId), items: nextInvoices, labelAr: 'فواتير الشراء' },
-  ];
-  if (nextPayments.length !== payRes.data.length) {
-    writes.push({ key: paymentsKey(ownerId), items: nextPayments, labelAr: 'المدفوعات' });
-  }
-  const saved = writeListsAtomically(writes);
-  if (!saved.ok) {
-    return { ok: false, error: saved.error, errorKind: saved.errorKind };
-  }
-
-  return { ok: true, data: { invoices: nextInvoices, payments: nextPayments } };
+  const { error } = await supabase.from('invoices').delete().eq('id', invoiceId).eq('user_id', ownerId);
+  if (error) return fail('الفاتورة', error);
+  return loadInvoiceLists(ownerId);
 }
 
-// Invoice autosave draft on device
+// ============================================================
+// Invoice autosave draft on device (stays in the browser)
+// ============================================================
+
+function invoiceDraftKey(ownerId: string): string {
+  return `pctp_${ownerId}_invoice_draft_v1`;
+}
 
 export function loadInvoiceDraft(ownerId: string): InvoiceDraft | null {
   try {
@@ -865,9 +1154,11 @@ export function isResumableInvoiceDraft(
   );
 }
 
+// ============================================================
 // Standalone Supplier Payments (دفعت لمورد)
+// ============================================================
 
-export function addManualPayment(
+export async function addManualPayment(
   ownerId: string,
   input: {
     supplierId: string;
@@ -875,10 +1166,8 @@ export function addManualPayment(
     amountPiasters: number;
     notes: string;
   }
-): StorageResult<SupplierPayment[]> {
-  const existing = loadPayments(ownerId);
-  if (!existing.ok || !existing.data) return existing;
-
+): Promise<StorageResult<SupplierPayment[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
   const now = new Date().toISOString();
   const created: SupplierPayment = {
     id: generateId('pay'),
@@ -896,11 +1185,12 @@ export function addManualPayment(
     updatedAt: now,
     history: [],
   };
-
-  return writeList(paymentsKey(ownerId), [created, ...existing.data], 'المدفوعات');
+  const { error } = await supabase.from('payments').insert(paymentToRow(created));
+  if (error) return fail('الدفعة', error);
+  return selectPayments(ownerId);
 }
 
-export function updatePayment(
+export async function updatePayment(
   ownerId: string,
   paymentId: string,
   input: {
@@ -909,110 +1199,113 @@ export function updatePayment(
     amountPiasters: number;
     notes: string;
   }
-): StorageResult<SupplierPayment[]> {
-  const existing = loadPayments(ownerId);
-  if (!existing.ok || !existing.data) return existing;
+): Promise<StorageResult<SupplierPayment[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
+  const found = await supabase
+    .from('payments')
+    .select('*')
+    .eq('id', paymentId)
+    .eq('user_id', ownerId)
+    .maybeSingle();
+  if (found.error) return fail('الدفعة', found.error);
+  if (!found.data) return { ok: false, error: 'الدفعة مش موجودة.' };
 
+  const p = rowToPayment(found.data as PaymentRow);
   const now = new Date().toISOString();
-  const nextList = existing.data.map((p) => {
-    if (p.id !== paymentId) return p;
-    const prev: PaymentVersion = {
-      supplierId: p.supplierId,
-      date: p.date,
-      amountPiasters: p.amountPiasters,
-      notes: p.notes,
-      savedAt: p.updatedAt,
-    };
-    return {
-      ...p,
-      supplierId: input.supplierId,
-      date: input.date,
-      amountPiasters: Math.round(input.amountPiasters),
-      notes: input.notes.trim(),
-      updatedAt: now,
-      history: [prev, ...(p.history ?? [])],
-    };
-  });
-
-  return writeList(paymentsKey(ownerId), nextList, 'المدفوعات');
+  const prev: PaymentVersion = {
+    supplierId: p.supplierId,
+    date: p.date,
+    amountPiasters: p.amountPiasters,
+    notes: p.notes,
+    savedAt: p.updatedAt,
+  };
+  const updated: SupplierPayment = {
+    ...p,
+    supplierId: input.supplierId,
+    date: input.date,
+    amountPiasters: Math.round(input.amountPiasters),
+    notes: input.notes.trim(),
+    updatedAt: now,
+    history: [prev, ...(p.history ?? [])],
+  };
+  const { error } = await supabase.from('payments').update(paymentToRow(updated)).eq('id', paymentId).eq('user_id', ownerId);
+  if (error) return fail('الدفعة', error);
+  return selectPayments(ownerId);
 }
 
-export function cancelPayment(
+export async function cancelPayment(
   ownerId: string,
   paymentId: string,
   reason: string
-): StorageResult<SupplierPayment[]> {
-  const existing = loadPayments(ownerId);
-  if (!existing.ok || !existing.data) return existing;
-
+): Promise<StorageResult<SupplierPayment[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
   const now = new Date().toISOString();
-  const nextList = existing.data.map((p) => {
-    if (p.id !== paymentId) return p;
-    return {
-      ...p,
-      cancelled: true,
-      cancelledAt: now,
-      cancelReason: reason.trim(),
-      updatedAt: now,
-    };
-  });
-
-  return writeList(paymentsKey(ownerId), nextList, 'المدفوعات');
+  const { error } = await supabase
+    .from('payments')
+    .update({ cancelled: true, cancelled_at: now, cancel_reason: reason.trim(), updated_at: now })
+    .eq('id', paymentId)
+    .eq('user_id', ownerId);
+  if (error) return fail('الدفعة', error);
+  return selectPayments(ownerId);
 }
 
 /**
  * Permanently removes a cancelled standalone payment. Invoice-linked payments
  * are deleted together with their invoice instead.
  */
-export function deleteCancelledPayment(
+export async function deleteCancelledPayment(
   ownerId: string,
   paymentId: string
-): StorageResult<SupplierPayment[]> {
-  const existing = loadPayments(ownerId);
-  if (!existing.ok || !existing.data) return existing;
-  const target = existing.data.find((p) => p.id === paymentId);
-  if (!target) {
-    return { ok: false, error: 'الدفعة مش موجودة.' };
-  }
+): Promise<StorageResult<SupplierPayment[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
+  const found = await supabase
+    .from('payments')
+    .select('*')
+    .eq('id', paymentId)
+    .eq('user_id', ownerId)
+    .maybeSingle();
+  if (found.error) return fail('الدفعة', found.error);
+  if (!found.data) return { ok: false, error: 'الدفعة مش موجودة.' };
+  const target = rowToPayment(found.data as PaymentRow);
   if (target.source === 'invoice') {
     return { ok: false, error: 'الدفعة دي مرتبطة بفاتورة شراء. احذفها من جوه الفاتورة.' };
   }
   if (!target.cancelled) {
     return { ok: false, error: 'مينفعش تحذف دفعة إلا بعد إلغائها.' };
   }
-  return writeList(
-    paymentsKey(ownerId),
-    existing.data.filter((p) => p.id !== paymentId),
-    'المدفوعات'
-  );
+  const { error } = await supabase.from('payments').delete().eq('id', paymentId).eq('user_id', ownerId);
+  if (error) return fail('الدفعة', error);
+  return selectPayments(ownerId);
 }
 
+// ============================================================
 // Supplier Credits / Returned Goods (خصم من حساب المورد)
+// ============================================================
 
-export function loadCredits(ownerId: string): StorageResult<SupplierCredit[]> {
-  return readList<SupplierCredit>(creditsKey(ownerId), 'الخصومات والمرتجعات');
+export async function loadCredits(ownerId: string): Promise<StorageResult<SupplierCredit[]>> {
+  return selectCredits(ownerId);
 }
 
 /**
  * A returned item can never be more than what was bought from the same supplier.
  * Non-item credits (price discounts) are not checked here.
  */
-function validateCreditReturn(
+async function validateCreditReturn(
   ownerId: string,
   input: { supplierId: string; productId: string | null; quantity: number | null },
   excludeCreditId?: string
-): StorageResult<void> {
+): Promise<StorageResult<void>> {
   if (!input.productId || input.quantity === null) return { ok: true };
   if (!Number.isInteger(input.quantity) || input.quantity <= 0) {
     return { ok: false, error: 'عدد القطع المرتجعة لازم يكون رقم صحيح أكبر من صفر.' };
   }
-  const invRes = loadInvoices(ownerId);
+  const invRes = await selectInvoices(ownerId);
   if (!invRes.ok || !invRes.data) {
-    return { ok: false, error: invRes.error, errorKind: invRes.errorKind };
+    return { ok: false, error: invRes.error };
   }
-  const creditsRes = loadCredits(ownerId);
+  const creditsRes = await selectCredits(ownerId);
   if (!creditsRes.ok || !creditsRes.data) {
-    return { ok: false, error: creditsRes.error, errorKind: creditsRes.errorKind };
+    return { ok: false, error: creditsRes.error };
   }
   const available = calculateReturnableQuantity(
     input.productId,
@@ -1033,7 +1326,7 @@ function validateCreditReturn(
   return { ok: true };
 }
 
-export function addSupplierCredit(
+export async function addSupplierCredit(
   ownerId: string,
   input: {
     supplierId: string;
@@ -1045,13 +1338,12 @@ export function addSupplierCredit(
     quantity: number | null;
     unitCostPiasters: number | null;
   }
-): StorageResult<SupplierCredit[]> {
-  const existing = loadCredits(ownerId);
-  if (!existing.ok || !existing.data) return existing;
+): Promise<StorageResult<SupplierCredit[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
 
-  const returnError = validateCreditReturn(ownerId, input);
+  const returnError = await validateCreditReturn(ownerId, input);
   if (!returnError.ok) {
-    return { ok: false, error: returnError.error, errorKind: returnError.errorKind };
+    return { ok: false, error: returnError.error };
   }
 
   const now = new Date().toISOString();
@@ -1073,11 +1365,12 @@ export function addSupplierCredit(
     updatedAt: now,
     history: [],
   };
-
-  return writeList(creditsKey(ownerId), [created, ...existing.data], 'الخصومات والمرتجعات');
+  const { error } = await supabase.from('credits').insert(creditToRow(created));
+  if (error) return fail('الخصم', error);
+  return selectCredits(ownerId);
 }
 
-export function updateSupplierCredit(
+export async function updateSupplierCredit(
   ownerId: string,
   creditId: string,
   input: {
@@ -1090,89 +1383,89 @@ export function updateSupplierCredit(
     quantity: number | null;
     unitCostPiasters: number | null;
   }
-): StorageResult<SupplierCredit[]> {
-  const existing = loadCredits(ownerId);
-  if (!existing.ok || !existing.data) return existing;
+): Promise<StorageResult<SupplierCredit[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
 
-  const returnError = validateCreditReturn(ownerId, input, creditId);
+  const found = await supabase
+    .from('credits')
+    .select('*')
+    .eq('id', creditId)
+    .eq('user_id', ownerId)
+    .maybeSingle();
+  if (found.error) return fail('الخصم', found.error);
+  if (!found.data) return { ok: false, error: 'الخصم مش موجود.' };
+
+  const returnError = await validateCreditReturn(ownerId, input, creditId);
   if (!returnError.ok) {
-    return { ok: false, error: returnError.error, errorKind: returnError.errorKind };
+    return { ok: false, error: returnError.error };
   }
 
+  const c = rowToCredit(found.data as CreditRow);
   const now = new Date().toISOString();
-  const nextList = existing.data.map((c) => {
-    if (c.id !== creditId) return c;
-    const prev: SupplierCreditVersion = {
-      supplierId: c.supplierId,
-      date: c.date,
-      amountPiasters: c.amountPiasters,
-      reason: c.reason,
-      productId: c.productId,
-      productNameSnapshot: c.productNameSnapshot,
-      quantity: c.quantity,
-      unitCostPiasters: c.unitCostPiasters,
-      savedAt: c.updatedAt,
-    };
-    return {
-      ...c,
-      supplierId: input.supplierId,
-      date: input.date,
-      amountPiasters: Math.round(input.amountPiasters),
-      reason: input.reason.trim(),
-      productId: input.productId,
-      productNameSnapshot: input.productNameSnapshot,
-      quantity: input.quantity,
-      unitCostPiasters: input.unitCostPiasters !== null ? Math.round(input.unitCostPiasters) : null,
-      updatedAt: now,
-      history: [prev, ...c.history],
-    };
-  });
-
-  return writeList(creditsKey(ownerId), nextList, 'الخصومات والمرتجعات');
+  const prev: SupplierCreditVersion = {
+    supplierId: c.supplierId,
+    date: c.date,
+    amountPiasters: c.amountPiasters,
+    reason: c.reason,
+    productId: c.productId,
+    productNameSnapshot: c.productNameSnapshot,
+    quantity: c.quantity,
+    unitCostPiasters: c.unitCostPiasters,
+    savedAt: c.updatedAt,
+  };
+  const updated: SupplierCredit = {
+    ...c,
+    supplierId: input.supplierId,
+    date: input.date,
+    amountPiasters: Math.round(input.amountPiasters),
+    reason: input.reason.trim(),
+    productId: input.productId,
+    productNameSnapshot: input.productNameSnapshot,
+    quantity: input.quantity,
+    unitCostPiasters: input.unitCostPiasters !== null ? Math.round(input.unitCostPiasters) : null,
+    updatedAt: now,
+    history: [prev, ...c.history],
+  };
+  const { error } = await supabase.from('credits').update(creditToRow(updated)).eq('id', creditId).eq('user_id', ownerId);
+  if (error) return fail('الخصم', error);
+  return selectCredits(ownerId);
 }
 
-export function cancelSupplierCredit(
+export async function cancelSupplierCredit(
   ownerId: string,
   creditId: string,
   reason: string
-): StorageResult<SupplierCredit[]> {
-  const existing = loadCredits(ownerId);
-  if (!existing.ok || !existing.data) return existing;
-
+): Promise<StorageResult<SupplierCredit[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
   const now = new Date().toISOString();
-  const nextList = existing.data.map((c) => {
-    if (c.id !== creditId) return c;
-    return {
-      ...c,
-      cancelled: true,
-      cancelledAt: now,
-      cancelReason: reason.trim(),
-      updatedAt: now,
-    };
-  });
-
-  return writeList(creditsKey(ownerId), nextList, 'الخصومات والمرتجعات');
+  const { error } = await supabase
+    .from('credits')
+    .update({ cancelled: true, cancelled_at: now, cancel_reason: reason.trim(), updated_at: now })
+    .eq('id', creditId)
+    .eq('user_id', ownerId);
+  if (error) return fail('الخصم', error);
+  return selectCredits(ownerId);
 }
 
 /** Permanently removes a cancelled credit/return entry. */
-export function deleteCancelledCredit(
+export async function deleteCancelledCredit(
   ownerId: string,
   creditId: string
-): StorageResult<SupplierCredit[]> {
-  const existing = loadCredits(ownerId);
-  if (!existing.ok || !existing.data) return existing;
-  const target = existing.data.find((c) => c.id === creditId);
-  if (!target) {
-    return { ok: false, error: 'الخصم مش موجود.' };
-  }
+): Promise<StorageResult<SupplierCredit[]>> {
+  if (!isSupabaseConfigured) return notConfigured();
+  const found = await supabase
+    .from('credits')
+    .select('*')
+    .eq('id', creditId)
+    .eq('user_id', ownerId)
+    .maybeSingle();
+  if (found.error) return fail('الخصم', found.error);
+  if (!found.data) return { ok: false, error: 'الخصم مش موجود.' };
+  const target = rowToCredit(found.data as CreditRow);
   if (!target.cancelled) {
     return { ok: false, error: 'مينفعش تحذف خصم إلا بعد إلغائه.' };
   }
-  return writeList(
-    creditsKey(ownerId),
-    existing.data.filter((c) => c.id !== creditId),
-    'الخصومات والمرتجعات'
-  );
+  const { error } = await supabase.from('credits').delete().eq('id', creditId).eq('user_id', ownerId);
+  if (error) return fail('الخصم', error);
+  return selectCredits(ownerId);
 }
-
-

@@ -45,7 +45,7 @@ interface CreditModalProps {
       unitCostPiasters: number | null;
     },
     editingId: string | null
-  ) => string | null;
+  ) => Promise<string | null>;
   onClose: () => void;
 }
 
@@ -178,7 +178,7 @@ export function CreditModal({
     }
   }
 
-  function handleSubmit(e: FormEvent) {
+  async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     setError(null);
 
@@ -234,7 +234,7 @@ export function CreditModal({
       finalUnitCost = parsedUnitCost;
     }
 
-    const saveErr = onSave(
+    const saveErr = await onSave(
       {
         supplierId,
         date,

@@ -162,48 +162,59 @@ export default function App() {
       return;
     }
 
-    const supRes = loadSuppliers(owner.id);
-    if (supRes.ok && supRes.data) {
-      setSuppliers(supRes.data);
-      setSuppliersError(null);
-    } else {
-      setSuppliersError(supRes.error ?? 'مقدرناش نقرأ الموردين.');
-    }
+    let active = true;
+    (async () => {
+      const [supRes, prdRes, invRes, payRes, crdRes] = await Promise.all([
+        loadSuppliers(owner.id),
+        loadProducts(owner.id),
+        loadInvoices(owner.id),
+        loadPayments(owner.id),
+        loadCredits(owner.id),
+      ]);
+      if (!active) return;
 
-    const prdRes = loadProducts(owner.id);
-    if (prdRes.ok && prdRes.data) {
-      setProducts(prdRes.data);
-      setProductsError(null);
-    } else {
-      setProductsError(prdRes.error ?? 'مقدرناش نقرأ الأصناف.');
-    }
+      if (supRes.ok && supRes.data) {
+        setSuppliers(supRes.data);
+        setSuppliersError(null);
+      } else {
+        setSuppliersError(supRes.error ?? 'مقدرناش نقرأ الموردين.');
+      }
 
-    const invRes = loadInvoices(owner.id);
-    if (invRes.ok && invRes.data) {
-      setInvoices(invRes.data);
-      setInvoicesError(null);
-    } else {
-      setInvoicesError(invRes.error ?? 'مقدرناش نقرأ فواتير الشراء.');
-    }
+      if (prdRes.ok && prdRes.data) {
+        setProducts(prdRes.data);
+        setProductsError(null);
+      } else {
+        setProductsError(prdRes.error ?? 'مقدرناش نقرأ الأصناف.');
+      }
 
-    const payRes = loadPayments(owner.id);
-    if (payRes.ok && payRes.data) {
-      setPayments(payRes.data);
-    }
+      if (invRes.ok && invRes.data) {
+        setInvoices(invRes.data);
+        setInvoicesError(null);
+      } else {
+        setInvoicesError(invRes.error ?? 'مقدرناش نقرأ فواتير الشراء.');
+      }
 
-    const crdRes = loadCredits(owner.id);
-    if (crdRes.ok && crdRes.data) {
-      setCredits(crdRes.data);
-    }
+      if (payRes.ok && payRes.data) {
+        setPayments(payRes.data);
+      }
 
-    const storedDraft = loadInvoiceDraft(owner.id);
-    if (storedDraft && !isResumableInvoiceDraft(storedDraft)) {
-      // Old drafts autosaved during step 1 only are not pending invoices.
-      clearInvoiceDraft(owner.id);
-      setDraft(null);
-    } else {
-      setDraft(storedDraft);
-    }
+      if (crdRes.ok && crdRes.data) {
+        setCredits(crdRes.data);
+      }
+
+      const storedDraft = loadInvoiceDraft(owner.id);
+      if (storedDraft && !isResumableInvoiceDraft(storedDraft)) {
+        // Old drafts autosaved during step 1 only are not pending invoices.
+        clearInvoiceDraft(owner.id);
+        setDraft(null);
+      } else {
+        setDraft(storedDraft);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
   }, [owner]);
 
   // Only drafts that reached step 2 should surface the "complete invoice" UI.
@@ -293,63 +304,62 @@ export default function App() {
   }
 
   // Suppliers
-  function handleAddSupplier(input: {
+  async function handleAddSupplier(input: {
     name: string;
     phone: string;
     openingBalancePiasters: number;
     notes: string;
-  }): string | null {
+  }): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = addSupplier(owner.id, input);
+    const res = await addSupplier(owner.id, input);
     if (!res.ok || !res.data) return res.error ?? 'مقدرناش نحفظ المورد.';
     setSuppliers(res.data);
     setSuppliersError(null);
     return null;
   }
 
-  function handleQuickAddSupplier(input: {
+  async function handleQuickAddSupplier(input: {
     name: string;
     phone: string;
     openingBalancePiasters: number;
     notes: string;
-  }): { error: string | null; created?: Supplier } {
+  }): Promise<{ error: string | null; created?: Supplier }> {
     if (!owner) return { error: 'لازم تسجل الدخول الأول.' };
-    const res = addSupplierWithCreated(owner.id, input);
+    const res = await addSupplierWithCreated(owner.id, input);
     if (!res.ok || !res.data) return { error: res.error ?? 'مقدرناش نحفظ المورد.' };
     setSuppliers(res.data.list);
     setSuppliersError(null);
     return { error: null, created: res.data.created };
   }
 
-  function handleUpdateSupplier(
+  async function handleUpdateSupplier(
     id: string,
     input: {
       name: string;
       phone: string;
       openingBalancePiasters: number;
       notes: string;
-    }
-  ): string | null {
+    }): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = updateSupplier(owner.id, id, input);
+    const res = await updateSupplier(owner.id, id, input);
     if (!res.ok || !res.data) return res.error ?? 'مقدرناش نعدل بيانات المورد.';
     setSuppliers(res.data);
     setSuppliersError(null);
     return null;
   }
 
-  function handleSetSupplierArchived(id: string, archived: boolean): string | null {
+  async function handleSetSupplierArchived(id: string, archived: boolean): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = setSupplierArchived(owner.id, id, archived);
+    const res = await setSupplierArchived(owner.id, id, archived);
     if (!res.ok || !res.data) return res.error ?? 'مقدرناش نغير حالة المورد.';
     setSuppliers(res.data);
     setSuppliersError(null);
     return null;
   }
 
-  function handleDeleteSupplier(id: string): string | null {
+  async function handleDeleteSupplier(id: string): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = deleteArchivedSupplier(owner.id, id);
+    const res = await deleteArchivedSupplier(owner.id, id);
     if (!res.ok || !res.data) return res.error ?? 'مقدرناش نحذف المورد.';
     setSuppliers(res.data);
     setSuppliersError(null);
@@ -358,63 +368,62 @@ export default function App() {
   }
 
   // Products
-  function handleAddProduct(input: {
+  async function handleAddProduct(input: {
     name: string;
     category: string;
     brand: string;
     notes: string;
-  }): string | null {
+  }): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = addProduct(owner.id, input);
+    const res = await addProduct(owner.id, input);
     if (!res.ok || !res.data) return res.error ?? 'مقدرناش نحفظ الصنف.';
     setProducts(res.data);
     setProductsError(null);
     return null;
   }
 
-  function handleQuickAddProduct(input: {
+  async function handleQuickAddProduct(input: {
     name: string;
     category: string;
     brand: string;
     notes: string;
-  }): { error: string | null; created?: Product } {
+  }): Promise<{ error: string | null; created?: Product }> {
     if (!owner) return { error: 'لازم تسجل الدخول الأول.' };
-    const res = addProductWithCreated(owner.id, input);
+    const res = await addProductWithCreated(owner.id, input);
     if (!res.ok || !res.data) return { error: res.error ?? 'مقدرناش نحفظ الصنف.' };
     setProducts(res.data.list);
     setProductsError(null);
     return { error: null, created: res.data.created };
   }
 
-  function handleUpdateProduct(
+  async function handleUpdateProduct(
     id: string,
     input: {
       name: string;
       category: string;
       brand: string;
       notes: string;
-    }
-  ): string | null {
+    }): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = updateProduct(owner.id, id, input);
+    const res = await updateProduct(owner.id, id, input);
     if (!res.ok || !res.data) return res.error ?? 'مقدرناش نعدل بيانات الصنف.';
     setProducts(res.data);
     setProductsError(null);
     return null;
   }
 
-  function handleSetProductArchived(id: string, archived: boolean): string | null {
+  async function handleSetProductArchived(id: string, archived: boolean): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = setProductArchived(owner.id, id, archived);
+    const res = await setProductArchived(owner.id, id, archived);
     if (!res.ok || !res.data) return res.error ?? 'مقدرناش نغير حالة الصنف.';
     setProducts(res.data);
     setProductsError(null);
     return null;
   }
 
-  function handleDeleteProduct(id: string): string | null {
+  async function handleDeleteProduct(id: string): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = deleteArchivedProduct(owner.id, id);
+    const res = await deleteArchivedProduct(owner.id, id);
     if (!res.ok || !res.data) return res.error ?? 'مقدرناش نحذف الصنف.';
     setProducts(res.data);
     setProductsError(null);
@@ -423,12 +432,12 @@ export default function App() {
     return null;
   }
 
-  function handleSetProductSalePrice(
+  async function handleSetProductSalePrice(
     productId: string,
     pricing: ProductSalePriceInput
-  ): string | null {
+  ): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = setProductSalePrice(owner.id, productId, pricing);
+    const res = await setProductSalePrice(owner.id, productId, pricing);
     if (!res.ok || !res.data) return res.error ?? 'مقدرناش نحفظ سعر البيع.';
     setProducts(res.data);
     setProductsError(null);
@@ -452,14 +461,14 @@ export default function App() {
   }, [owner]);
 
   // Invoices
-  function handleSaveInvoice(
+  async function handleSaveInvoice(
     payload: SaveInvoicePayload,
     editingId: string | null
-  ): string | null {
+  ): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
 
     if (editingId) {
-      const res = updateInvoice(owner.id, editingId, payload);
+      const res = await updateInvoice(owner.id, editingId, payload);
       if (!res.ok || !res.data) {
         showToast(res.error ?? 'مقدرناش نحفظ تعديل الفاتورة.', 'error');
         return res.error ?? 'مقدرناش نحفظ تعديل الفاتورة.';
@@ -475,7 +484,7 @@ export default function App() {
       return null;
     }
 
-    const res = addInvoice(owner.id, payload);
+    const res = await addInvoice(owner.id, payload);
     if (!res.ok || !res.data) {
       showToast(res.error ?? 'مقدرناش نحفظ الفاتورة.', 'error');
       return res.error ?? 'مقدرناش نحفظ الفاتورة.';
@@ -500,9 +509,9 @@ export default function App() {
     return null;
   }
 
-  function handleCancelInvoice(invoiceId: string, reason: string): string | null {
+  async function handleCancelInvoice(invoiceId: string, reason: string): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = cancelInvoice(owner.id, invoiceId, reason);
+    const res = await cancelInvoice(owner.id, invoiceId, reason);
     if (!res.ok || !res.data) {
       return res.error ?? 'مقدرناش نلغي الفاتورة.';
     }
@@ -512,9 +521,9 @@ export default function App() {
     return null;
   }
 
-  function handleDeleteInvoice(invoiceId: string): string | null {
+  async function handleDeleteInvoice(invoiceId: string): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = deleteCancelledInvoice(owner.id, invoiceId);
+    const res = await deleteCancelledInvoice(owner.id, invoiceId);
     if (!res.ok || !res.data) {
       return res.error ?? 'مقدرناش نحذف الفاتورة.';
     }
@@ -528,7 +537,7 @@ export default function App() {
   }
 
   // Payments
-  function handleSavePayment(
+  async function handleSavePayment(
     payload: {
       supplierId: string;
       date: string;
@@ -536,11 +545,11 @@ export default function App() {
       notes: string;
     },
     editingId: string | null
-  ): string | null {
+  ): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
     const res = editingId
-      ? updatePayment(owner.id, editingId, payload)
-      : addManualPayment(owner.id, payload);
+      ? await updatePayment(owner.id, editingId, payload)
+      : await addManualPayment(owner.id, payload);
     if (!res.ok || !res.data) {
       return res.error ?? 'مقدرناش نحفظ الدفعة.';
     }
@@ -548,9 +557,9 @@ export default function App() {
     return null;
   }
 
-  function handleCancelPayment(paymentId: string, reason: string): string | null {
+  async function handleCancelPayment(paymentId: string, reason: string): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = cancelPayment(owner.id, paymentId, reason);
+    const res = await cancelPayment(owner.id, paymentId, reason);
     if (!res.ok || !res.data) {
       return res.error ?? 'مقدرناش نلغي الدفعة.';
     }
@@ -558,9 +567,9 @@ export default function App() {
     return null;
   }
 
-  function handleDeletePayment(paymentId: string): string | null {
+  async function handleDeletePayment(paymentId: string): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = deleteCancelledPayment(owner.id, paymentId);
+    const res = await deleteCancelledPayment(owner.id, paymentId);
     if (!res.ok || !res.data) return res.error ?? 'مقدرناش نحذف الدفعة.';
     setPayments(res.data);
     showToast('تم حذف الدفعة نهائياً');
@@ -568,7 +577,7 @@ export default function App() {
   }
 
   // Supplier Credits / Returns
-  function handleSaveCredit(
+  async function handleSaveCredit(
     payload: {
       supplierId: string;
       date: string;
@@ -580,11 +589,11 @@ export default function App() {
       unitCostPiasters: number | null;
     },
     editingId: string | null
-  ): string | null {
+  ): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
     const res = editingId
-      ? updateSupplierCredit(owner.id, editingId, payload)
-      : addSupplierCredit(owner.id, payload);
+      ? await updateSupplierCredit(owner.id, editingId, payload)
+      : await addSupplierCredit(owner.id, payload);
     if (!res.ok || !res.data) {
       return res.error ?? 'مقدرناش نحفظ الخصم.';
     }
@@ -592,9 +601,9 @@ export default function App() {
     return null;
   }
 
-  function handleCancelCredit(creditId: string, reason: string): string | null {
+  async function handleCancelCredit(creditId: string, reason: string): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = cancelSupplierCredit(owner.id, creditId, reason);
+    const res = await cancelSupplierCredit(owner.id, creditId, reason);
     if (!res.ok || !res.data) {
       return res.error ?? 'مقدرناش نلغي الخصم.';
     }
@@ -602,9 +611,9 @@ export default function App() {
     return null;
   }
 
-  function handleDeleteCredit(creditId: string): string | null {
+  async function handleDeleteCredit(creditId: string): Promise<string | null> {
     if (!owner) return 'لازم تسجل الدخول الأول.';
-    const res = deleteCancelledCredit(owner.id, creditId);
+    const res = await deleteCancelledCredit(owner.id, creditId);
     if (!res.ok || !res.data) return res.error ?? 'مقدرناش نحذف الخصم.';
     setCredits(res.data);
     showToast('تم حذف الخصم نهائياً');

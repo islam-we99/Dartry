@@ -39,12 +39,12 @@ interface SupplierAccountViewProps {
   onNewInvoiceForSupplier: (supplierId: string) => void;
   onOpenNewPayment: (supplierId: string) => void;
   onEditPayment: (payment: SupplierPayment) => void;
-  onCancelPayment: (paymentId: string, reason: string) => string | null;
-  onDeletePayment: (paymentId: string) => string | null;
+  onCancelPayment: (paymentId: string, reason: string) => Promise<string | null>;
+  onDeletePayment: (paymentId: string) => Promise<string | null>;
   onOpenNewCredit: (supplierId: string) => void;
   onEditCredit: (credit: SupplierCredit) => void;
-  onCancelCredit: (creditId: string, reason: string) => string | null;
-  onDeleteCredit: (creditId: string) => string | null;
+  onCancelCredit: (creditId: string, reason: string) => Promise<string | null>;
+  onDeleteCredit: (creditId: string) => Promise<string | null>;
   onOpenInvoice: (invoiceId: string) => void;
 }
 
@@ -210,13 +210,13 @@ export function SupplierAccountView({
   const waUrl = buildWhatsAppUrl(supplier.phone);
   const telUrl = buildTelUrl(supplier.phone);
 
-  function handleConfirmCancel() {
+  async function handleConfirmCancel() {
     if (!cancelTarget) return;
     setActionError(null);
     const err =
       cancelTarget.kind === 'payment'
-        ? onCancelPayment(cancelTarget.id, cancelReason)
-        : onCancelCredit(cancelTarget.id, cancelReason);
+        ? await onCancelPayment(cancelTarget.id, cancelReason)
+        : await onCancelCredit(cancelTarget.id, cancelReason);
     if (err) {
       setActionError(err);
       return;
@@ -225,13 +225,13 @@ export function SupplierAccountView({
     setCancelReason('');
   }
 
-  function handleConfirmDelete() {
+  async function handleConfirmDelete() {
     if (!deleteTarget) return;
     setDeleteError(null);
     const err =
       deleteTarget.kind === 'payment'
-        ? onDeletePayment(deleteTarget.id)
-        : onDeleteCredit(deleteTarget.id);
+        ? await onDeletePayment(deleteTarget.id)
+        : await onDeleteCredit(deleteTarget.id);
     if (err) {
       setDeleteError(err);
       return;

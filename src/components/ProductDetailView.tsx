@@ -41,7 +41,7 @@ interface ProductDetailViewProps {
   suppliers: Supplier[];
   onBack: () => void;
   onOpenInvoice: (invoiceId: string) => void;
-  onSaveSalePrice: (productId: string, pricing: ProductSalePriceInput) => string | null;
+  onSaveSalePrice: (productId: string, pricing: ProductSalePriceInput) => Promise<string | null>;
 }
 
 function parsePercent(raw: string): number | null {
@@ -140,7 +140,7 @@ export function ProductDetailView({
       ? Math.round((liveProfit / livePrice) * 1000) / 10
       : null;
 
-  function handleSave() {
+  async function handleSave() {
     setError(null);
 
     const fixedValue = fixedText.trim() === '' ? null : parseEgpToPiasters(fixedText);
@@ -169,7 +169,7 @@ export function ProductDetailView({
       salePricePiasters: fixedValue,
       salePricePercent: percentValue,
     };
-    const err = onSaveSalePrice(product.id, payload);
+    const err = await onSaveSalePrice(product.id, payload);
     if (err) {
       setError(err);
       return;

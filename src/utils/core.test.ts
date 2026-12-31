@@ -6,9 +6,10 @@ import {
   parseEgpToPiasters,
   piastersToInputValue,
 } from './money';
-import { buildTelUrl, buildWhatsAppUrl, cleanPhone, toEgyptE164 } from './phone';
+import { buildTelUrl, buildWhatsAppUrl, cleanPhone, phoneToAuthEmail, toEgyptE164 } from './phone';
 import {
   normalizeSearchText,
+  validatePassword,
   validateProductName,
   validateSupplierName,
 } from './validation';
@@ -68,9 +69,17 @@ test('toEgyptE164 normalizes Egyptian mobile numbers for OTP auth', () => {
   assert.equal(toEgyptE164(''), null);
 });
 
+test('phoneToAuthEmail builds the internal login account from a phone number', () => {
+  assert.equal(phoneToAuthEmail('01012345678'), '201012345678@phone.daftarak.app');
+  assert.equal(phoneToAuthEmail('+20 101 234 5678'), '201012345678@phone.daftarak.app');
+  assert.equal(phoneToAuthEmail('123'), null);
+});
+
 test('Arabic search normalization and validation helpers', () => {
   assert.equal(normalizeSearchText('أحمد النّور'), normalizeSearchText('احمد النور'));
   assert.equal(normalizeSearchText('شركة'), normalizeSearchText('شركه'));
+  assert.notEqual(validatePassword('12345'), null);
+  assert.equal(validatePassword('123456'), null);
   assert.notEqual(validateSupplierName('', []), null);
   assert.notEqual(validateSupplierName('شركة النور', ['شركه النور']), null);
   assert.equal(validateSupplierName('شركة الفجر', ['شركه النور']), null);

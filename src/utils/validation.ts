@@ -28,6 +28,13 @@ export function generateId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
 }
 
+export function validatePassword(password: string): string | null {
+  if (!password || password.length < 6) {
+    return 'كلمة المرور لازم تكون 6 حروف أو أرقام على الأقل. اكتب كلمة أطول وجرب تاني.';
+  }
+  return null;
+}
+
 export function validateSupplierName(name: string, existingNames: string[]): string | null {
   const trimmed = name.trim();
   if (!trimmed) {

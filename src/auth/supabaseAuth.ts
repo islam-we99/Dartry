@@ -1,10 +1,11 @@
 import type { OwnerProfile, StorageResult } from '../types';
-import { toEgyptE164 } from '../utils/phone';
+import { validatePassword } from '../utils/validation';
+import { phoneToAuthEmail, toEgyptE164 } from '../utils/phone';
 import { isSupabaseConfigured, supabase, SUPABASE_NOT_CONFIGURED_ERROR } from '../db/supabase';
 
 export interface OwnerAuthResult extends StorageResult<OwnerProfile> {
-  /** True when the OTP was sent successfully. */
-  sent?: boolean;
+  /** True when sign-up succeeded but the user must confirm the email first. */
+  needsConfirmation?: boolean;
 }
 
 interface ProfileRow {
@@ -17,6 +18,7 @@ interface ProfileRow {
 
 const DEFAULT_BUSINESS_NAME = 'PC Trader Pro';
 const INVALID_PHONE_ERROR = 'اكتب رقم تليفون مصري صح، زي 01012345678.';
+const PHONE_EMAIL_DOMAIN = '@phone.daftarak.app';
 
 function rowToProfile(row: ProfileRow, phone: string): OwnerProfile {
   return {
@@ -29,25 +31,50 @@ function rowToProfile(row: ProfileRow, phone: string): OwnerProfile {
   };
 }
 
+/** Reads the phone number back from the internal auth email (e.g. 201012345678@phone.daftarak.app). */
+function phoneFromAuthEmail(email: string | null | undefined): string {
+  const value = (email ?? '').toLowerCase();
+  if (value.endsWith(PHONE_EMAIL_DOMAIN)) {
+    const digits = value.slice(0, -PHONE_EMAIL_DOMAIN.length);
+    if (/^\d+$/.test(digits)) {
+      return `+${digits}`;
+    }
+  }
+  return '';
+}
+
+function getUserPhone(user: {
+  phone?: string | null;
+  email?: string | null;
+  user_metadata?: Record<string, unknown>;
+}): string {
+  if (user.phone) {
+    return user.phone;
+  }
+  const metaPhone = user.user_metadata?.phone;
+  if (typeof metaPhone === 'string' && metaPhone) {
+    return metaPhone;
+  }
+  return phoneFromAuthEmail(user.email);
+}
+
 /** Translates common Supabase Auth error messages into Arabic. */
 function translateAuthError(message: string | undefined, fallback: string): string {
   const m = (message ?? '').toLowerCase();
-  if (
-    m.includes('invalid otp') ||
-    m.includes('token has expired') ||
-    m.includes('otp_expired') ||
-    m.includes('expired')
-  ) {
-    return 'الكود غلط أو انتهت مدته. اطلب كود جديد وجرب تاني.';
+  if (m.includes('invalid login credentials')) {
+    return 'رقم التليفون أو كلمة المرور غير صحيحة. تأكد من الكتابة وجرب تاني.';
   }
-  if (m.includes('rate limit') || m.includes('too many') || m.includes('security')) {
+  if (m.includes('email not confirmed')) {
+    return 'الحساب لسه مش مفعل. في سوبابيز افتح Authentication ثم Providers ثم Email واقفل خيار Confirm email، وبعدها سجل الدخول تاني.';
+  }
+  if (m.includes('already registered') || m.includes('already been registered')) {
+    return 'الرقم ده متسجل قبل كده. سجل الدخول بيه أو استخدم رقم تاني.';
+  }
+  if (m.includes('password should be')) {
+    return 'كلمة المرور قصيرة. لازم تكون 6 حروف على الأقل.';
+  }
+  if (m.includes('rate limit') || m.includes('too many')) {
     return 'محاولات كتير في وقت قصير. استنى شوية وجرب تاني.';
-  }
-  if (m.includes('invalid phone') || m.includes('phone number')) {
-    return INVALID_PHONE_ERROR;
-  }
-  if (m.includes('sms') || m.includes('twilio') || m.includes('provider')) {
-    return 'مقدرناش نبعت الكود دلوقتي. جرب تاني بعد شوية.';
   }
   if (m.includes('failed to fetch') || m.includes('network')) {
     return 'مش قادرين نوصل للسيرفر. اتأكد من الإنترنت وجرب تاني.';
@@ -73,7 +100,7 @@ async function ensureProfile(userId: string, phone: string): Promise<OwnerAuthRe
     return { ok: true, data: rowToProfile(existing.data as ProfileRow, phone) };
   }
 
-  // First sign-in after the OTP is confirmed: create the row.
+  // First sign-in after sign-up: create the row.
   const { data: userData } = await supabase.auth.getUser();
   const meta = (userData.user?.user_metadata ?? {}) as { name?: string; business_name?: string };
   const inserted = await supabase
@@ -109,72 +136,93 @@ export async function getCurrentProfile(): Promise<OwnerAuthResult> {
     if (!user) {
       return { ok: true, data: undefined };
     }
-    return await ensureProfile(user.id, user.phone ?? '');
+    return await ensureProfile(user.id, getUserPhone(user));
   } catch {
     return { ok: false, error: 'مش قادرين نوصل للسيرفر. اتأكد من الإنترنت وجرب تاني.' };
   }
 }
 
-/** Sends a one-time SMS code to the phone number. Works for both new and existing users. */
-export async function sendPhoneOtp(input: {
+export async function createOwnerAccount(input: {
+  name: string;
+  businessName: string;
   phone: string;
-  name?: string;
-  businessName?: string;
+  password: string;
+  confirmPassword: string;
 }): Promise<OwnerAuthResult> {
   if (!isSupabaseConfigured) {
     return { ok: false, error: SUPABASE_NOT_CONFIGURED_ERROR };
   }
 
+  const name = input.name.trim();
+  const businessName = input.businessName.trim() || DEFAULT_BUSINESS_NAME;
   const phone = toEgyptE164(input.phone);
   if (!phone) {
     return { ok: false, error: INVALID_PHONE_ERROR };
   }
+  const authEmail = phoneToAuthEmail(phone);
+  if (!authEmail) {
+    return { ok: false, error: INVALID_PHONE_ERROR };
+  }
+
+  if (!name) {
+    return { ok: false, error: 'اكتب اسمك الأول عشان نعمل حسابك.' };
+  }
+  const pwdErr = validatePassword(input.password);
+  if (pwdErr) {
+    return { ok: false, error: pwdErr };
+  }
+  if (input.password !== input.confirmPassword) {
+    return { ok: false, error: 'كلمتي المرور مش متطابقين. اكتب نفس الكلمة في الخانتين.' };
+  }
 
   try {
-    const { error } = await supabase.auth.signInWithOtp({
-      phone,
-      options: {
-        shouldCreateUser: true,
-        data: {
-          name: (input.name ?? '').trim(),
-          business_name: (input.businessName ?? '').trim() || DEFAULT_BUSINESS_NAME,
-        },
-      },
+    const { data, error } = await supabase.auth.signUp({
+      email: authEmail,
+      password: input.password,
+      options: { data: { name, business_name: businessName, phone } },
     });
     if (error) {
-      return { ok: false, error: translateAuthError(error.message, 'مقدرناش نبعت الكود. جرب تاني.') };
+      return { ok: false, error: translateAuthError(error.message, 'حصل خطأ أثناء إنشاء الحساب. جرب تاني.') };
     }
-    return { ok: true, sent: true, data: undefined };
+    if (!data.user) {
+      return { ok: false, error: 'حصل خطأ أثناء إنشاء الحساب. جرب تاني.' };
+    }
+
+    // If email confirmation is enabled in Supabase, there is no session yet.
+    if (!data.session) {
+      return { ok: true, needsConfirmation: true };
+    }
+
+    return await ensureProfile(data.user.id, phone);
   } catch {
-    return { ok: false, error: 'مش قادرين نوصل للسيرفر. اتأكد من الإنترنت وجرب تاني.' };
+    return { ok: false, error: 'حصلت مشكلة في الاتصال. اتأكد من الإنترنت وجرب تاني.' };
   }
 }
 
-/** Checks the SMS code and signs the owner in. */
-export async function verifyPhoneOtp(input: {
-  phone: string;
-  code: string;
-}): Promise<OwnerAuthResult> {
+export async function signInOwner(phoneInput: string, password: string): Promise<OwnerAuthResult> {
   if (!isSupabaseConfigured) {
     return { ok: false, error: SUPABASE_NOT_CONFIGURED_ERROR };
   }
 
-  const phone = toEgyptE164(input.phone);
+  const phone = toEgyptE164(phoneInput);
   if (!phone) {
     return { ok: false, error: INVALID_PHONE_ERROR };
   }
-  const token = input.code.replace(/\D/g, '');
-  if (!token) {
-    return { ok: false, error: 'اكتب الكود اللي وصلك في الرسالة.' };
+  const authEmail = phoneToAuthEmail(phone);
+  if (!authEmail) {
+    return { ok: false, error: INVALID_PHONE_ERROR };
+  }
+  if (!password) {
+    return { ok: false, error: 'اكتب كلمة المرور عشان تدخل على حسابك.' };
   }
 
   try {
-    const { data, error } = await supabase.auth.verifyOtp({ phone, token, type: 'sms' });
+    const { data, error } = await supabase.auth.signInWithPassword({ email: authEmail, password });
     if (error) {
-      return { ok: false, error: translateAuthError(error.message, 'الكود مش صح. جرب تاني.') };
+      return { ok: false, error: translateAuthError(error.message, 'مقدرناش نسجل الدخول. جرب تاني.') };
     }
     if (!data.user) {
-      return { ok: false, error: 'مقدرناش نأكد الكود. جرب تاني.' };
+      return { ok: false, error: 'مقدرناش نسجل الدخول. جرب تاني.' };
     }
     return await ensureProfile(data.user.id, phone);
   } catch {
@@ -221,7 +269,53 @@ export async function updateOwnerDetails(input: {
     if (updated.error) {
       return { ok: false, error: translateAuthError(updated.error.message, 'مقدرناش نحفظ التعديلات. جرب تاني.') };
     }
-    return { ok: true, data: rowToProfile(updated.data as ProfileRow, userData.user.phone ?? '') };
+    return { ok: true, data: rowToProfile(updated.data as ProfileRow, getUserPhone(userData.user)) };
+  } catch {
+    return { ok: false, error: 'مش قادرين نوصل للسيرفر. اتأكد من الإنترنت وجرب تاني.' };
+  }
+}
+
+export async function changeOwnerPassword(input: {
+  currentPassword: string;
+  newPassword: string;
+  confirmPassword: string;
+}): Promise<OwnerAuthResult> {
+  if (!isSupabaseConfigured) {
+    return { ok: false, error: SUPABASE_NOT_CONFIGURED_ERROR };
+  }
+  if (!input.currentPassword) {
+    return { ok: false, error: 'اكتب كلمة المرور الحالية.' };
+  }
+  const pwdErr = validatePassword(input.newPassword);
+  if (pwdErr) {
+    return { ok: false, error: pwdErr };
+  }
+  if (input.newPassword !== input.confirmPassword) {
+    return { ok: false, error: 'كلمة المرور الجديدة وتأكيدها مش متطابقين.' };
+  }
+
+  try {
+    const { data: userData, error: userError } = await supabase.auth.getUser();
+    const user = userData.user;
+    if (userError || !user || !user.email) {
+      return { ok: false, error: 'مفيش حساب مسجل الدخول حاليًا.' };
+    }
+
+    // Check the current password before changing it.
+    const check = await supabase.auth.signInWithPassword({
+      email: user.email,
+      password: input.currentPassword,
+    });
+    if (check.error) {
+      return { ok: false, error: 'كلمة المرور الحالية غير صحيحة. جرب تاني.' };
+    }
+
+    const { error } = await supabase.auth.updateUser({ password: input.newPassword });
+    if (error) {
+      return { ok: false, error: translateAuthError(error.message, 'مقدرناش نغير كلمة المرور. جرب تاني.') };
+    }
+
+    return await ensureProfile(user.id, getUserPhone(user));
   } catch {
     return { ok: false, error: 'مش قادرين نوصل للسيرفر. اتأكد من الإنترنت وجرب تاني.' };
   }

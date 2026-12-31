@@ -61,6 +61,18 @@ export function toEgyptE164(raw: string): string | null {
   return `+${digits}`;
 }
 
+/**
+ * Builds the internal auth email for an Egyptian mobile number (temporary login without OTP).
+ * Example: 01012345678 -> 201012345678@phone.daftarak.app
+ */
+export function phoneToAuthEmail(raw: string): string | null {
+  const e164 = toEgyptE164(raw);
+  if (!e164) {
+    return null;
+  }
+  return `${e164.slice(1)}@phone.daftarak.app`;
+}
+
 export function buildTelUrl(raw: string): string | null {
   const cleaned = cleanPhone(raw);
   const digits = cleaned.replace(/\D/g, '');

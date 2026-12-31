@@ -1,0 +1,6 @@
+{
+  "name": "PC Trader Pro",
+  "description": "دفتر مشتريات بسيط وهادئ لتاجر قطع الكمبيوتر في مصر لمتابعة الموردين والأصناف والمبالغ المستحقة.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Build output
+build/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local env files (keep the example)
+.env*
+!.env.example
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.log
+
+# AI Studio artifacts and local tooling
+.aistudio/
+
+# Vercel
+.vercel/
+
+# Bun
+bun.lock
